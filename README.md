@@ -50,7 +50,7 @@ This is the target experience; availability of each step depends on the current 
 | Document | Contents |
 | --- | --- |
 | [Vision](docs/vision.md) | Origin, purpose, product goals |
-| [Architecture](docs/architecture.md) | Relationship between eve, eef, and eefn |
+| [Architecture](docs/architecture.md) | Role boundaries, adaptive distributed intelligence, model-independent state and open decisions |
 | [Capabilities and status](docs/capabilities.md) | Public-facing functionality and evidence rules |
 | [Demonstration plan](docs/demo.md) | A proposed two-node workflow and its acceptance criteria |
 | [Security and trust](docs/security.md) | Permission model, risks, and principles |
