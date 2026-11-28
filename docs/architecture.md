@@ -88,6 +88,28 @@ effort, processing depth and optional background work as resources change.
 Availability is a product goal; no latency, always-loaded model or uninterrupted
 GPU service is guaranteed by this note.
 
+### Fast startup on lower-end devices
+
+**Designed, not implemented.** eve should start quickly and keep low idle CPU,
+RAM and storage overhead on lower-end devices. Make the interface, controls and
+status available while models and optional capabilities initialize. Report
+application availability, connection state and actual inference readiness
+separately; an open interface must not imply that a model is ready to respond.
+
+Keep large model loads, full memory-history reconstruction, training and optional
+background processing off the critical startup path. Explore bounded restoration
+from derived memory views and incremental initialization while preserving the
+authoritative event log, provenance and consent boundaries. Use authorized remote
+compute when available, and offer a useful reduced local experience or clear
+unavailability when suitable compute is absent. No fixed model or GPU is required
+just to open eve and inspect or control its state.
+
+Measure time to usable controls, time to the first assistant response, idle
+resource use and behavior during disconnection on representative low-end
+hardware. Startup, memory and package-size budgets remain to be chosen from those
+measurements. This requirement does not add a new eef v0.4 feature or promise
+instant reasoning on every device.
+
 eve should describe a task's needs and permitted alternatives through eef's typed
 services. eef places authorized work against actual capacity; eve decides what
 reduced assistant behavior is acceptable. Neither model output nor an urgency
