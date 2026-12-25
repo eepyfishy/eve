@@ -16,6 +16,7 @@ Windows 11, with a local language model and two connected nodes:
 | Warnings | One warning about a nearly full drive, as a notice and on her page | Memory, heat, a node going offline |
 | Forgetting a person | Their texts are gone from her file | |
 | Routines | A reminder at the agreed time (0.1.0) | Again with 0.2.0 |
+| Doing things on nodes (0.3.0) | A local model chose the right task, or none, in all 18 test requests | Through eef on real nodes |
 | Memory shared by nodes | Only in eef's tests, with a helper program | Two real nodes |
 
 ## Planned

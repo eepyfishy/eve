@@ -105,6 +105,25 @@ pub fn person(
         blocks.push(json!({"type": "heading", "text": "Waiting for your yes"}));
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
+    if !memory.jobs.is_empty() {
+        let items = memory.jobs.iter().filter(|kept| !kept.is.tasks.is_empty());
+        let items = items.map(|kept| {
+            let running = eve.running.contains(&kept.is.job);
+            let text = if running {
+                "Running now."
+            } else {
+                "Asked for. If eef wants your yes, it is on Home."
+            };
+            let mut item = json!({"id": kept.key, "title": crate::tasks::title(&kept.is.tasks),
+                "text": text});
+            if !running {
+                item["buttons"] = json!([button("leave", "Leave it", &kept.is.job, "plain")]);
+            }
+            item
+        });
+        blocks.push(json!({"type": "heading", "text": "What I asked eef to do"}));
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
     for (what, how) in [
         (
             "models",
@@ -117,6 +136,10 @@ pub fn person(
         (
             "status",
             "I can't see how your nodes are yet. To let me, run this here:",
+        ),
+        (
+            "jobs",
+            "I can't ask eef to do things for you yet. To let me ask, run this here:",
         ),
     ] {
         if !eve.uses.contains(what) {

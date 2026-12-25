@@ -7,6 +7,7 @@ mod eve;
 mod memory;
 mod mind;
 mod page;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod watch;

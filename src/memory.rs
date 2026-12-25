@@ -3,6 +3,7 @@
 //! came from; so far that is only what was claimed, never checked.
 use crate::clock::When;
 use crate::eef::Eef;
+use crate::tasks::Job;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -29,6 +30,9 @@ pub struct Said {
     /// eve said it by herself: worth a notice where the person is.
     #[serde(default)]
     pub tell: bool,
+    /// What a model reads instead, when the text holds what someone else wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -83,6 +87,8 @@ pub struct Memory {
     pub facts: Vec<Kept<Fact>>,
     pub routines: Vec<Kept<Routine>>,
     pub wishes: Vec<Kept<Wish>>,
+    /// What she asked eef to do and has not heard the end of.
+    pub jobs: Vec<Kept<Job>>,
     /// Which question a node without a model asked the others to answer.
     pub help: Option<String>,
 }
@@ -124,6 +130,7 @@ impl Memory {
             facts: notes(eef, person, "fact", KEPT)?,
             routines: notes(eef, person, "routine", KEPT)?,
             wishes: notes(eef, person, "wish", KEPT)?,
+            jobs: notes(eef, person, "job", KEPT)?,
         })
     }
 
@@ -162,6 +169,26 @@ impl Memory {
             text: text.trim().into(),
             node: node.into(),
             tell,
+            brief: None,
+        };
+        self.add(eef, "said", json!(said))
+    }
+
+    /// How something she was asked to do ended.
+    pub fn report(
+        &self,
+        eef: &mut dyn Eef,
+        text: String,
+        brief: Option<String>,
+        node: &str,
+    ) -> Result<String, String> {
+        let said = Said {
+            v: VERSION,
+            by: By::Eve,
+            text,
+            node: node.into(),
+            tell: true,
+            brief,
         };
         self.add(eef, "said", json!(said))
     }

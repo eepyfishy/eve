@@ -2,6 +2,7 @@
 //! suggests; eve decides what happens with that, and asks before she acts.
 use crate::clock::{DAYS, When, Zone};
 use crate::memory::{By, Fact, Kept, Memory, Routine, Wish};
+use crate::tasks::{Can, Do, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,6 +22,7 @@ pub enum Asks {
     RemindOnce,
     RemindRepeatedly,
     StopRoutine,
+    Do,
 }
 
 /// The names are in the order of the alphabet, in which a model writes them:
@@ -33,7 +35,20 @@ pub struct Thought {
     pub remember: Vec<String>,
     pub routines: Vec<Suggested>,
     pub stop_routines: Vec<String>,
+    pub tasks: Vec<Chosen>,
     pub to_person: String,
+}
+
+/// Something to do on a computer, in the words of the lists she was shown.
+#[derive(Debug, Deserialize)]
+pub struct Chosen {
+    #[serde(rename = "do")]
+    pub what: Do,
+    pub node: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +111,31 @@ impl Thought {
         } else {
             &[]
         }
+    }
+
+    /// Whether the model says that it chose something to do.
+    pub fn wants_done(&self) -> bool {
+        self.asks.contains(&Asks::Do) && !self.tasks.is_empty()
+    }
+
+    /// What they want done on their computers, as far as it is open to her.
+    pub fn tasks(&self, can: &[Can]) -> Vec<Task> {
+        if !self.asks.contains(&Asks::Do) {
+            return vec![];
+        }
+        let tasks = self.tasks.iter().filter_map(|chosen| {
+            let on = &can[named(can, 'N', &chosen.node)?];
+            Some(Task {
+                what: chosen.what,
+                node: on.node.clone(),
+                on: on.name.clone(),
+                path: chosen.path.trim().into(),
+                text: chosen.text.clone(),
+            })
+        });
+        let mut tasks = tasks.filter(|task| task.possible(can)).collect::<Vec<_>>();
+        tasks.dedup();
+        tasks
     }
 
     /// What needs the person's yes.
@@ -172,9 +212,9 @@ fn names(letter: char, count: usize) -> Value {
     json!({"type": "array", "maxItems": 5, "items": {"type": "string", "enum": names}})
 }
 
-fn schema(memory: &Memory) -> Value {
+fn schema(memory: &Memory, can: &[Can]) -> Value {
     let text = json!({"type": "string"});
-    json!({"type": "object", "additionalProperties": false,
+    let mut schema = json!({"type": "object", "additionalProperties": false,
         "required": ["asks", "forget", "remember", "routines", "stop_routines", "to_person"],
         "properties": {
             "asks": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["talk", "remember", "forget", "remind_once", "remind_repeatedly", "stop_routine"]}}, "forget": names('F', recent(&memory.facts).len()),
@@ -190,7 +230,28 @@ fn schema(memory: &Memory) -> Value {
                         "items": {"type": "string", "enum": DAYS}},
                     "say": text, "title": text}}},
             "stop_routines": names('R', memory.routines.len()),
-            "to_person": text}})
+            "to_person": text}});
+    if can.is_empty() {
+        return schema;
+    }
+    // Only what is open to her now can be chosen at all.
+    let mut tasks = can.iter().flat_map(|can| &can.tasks).map(|t| t.name());
+    let tasks = tasks.by_ref().collect::<std::collections::BTreeSet<_>>();
+    let nodes = (1..=can.len()).map(|n| format!("N{n}"));
+    let nodes = nodes.collect::<Vec<_>>();
+    let schema_asks = &mut schema["properties"]["asks"]["items"]["enum"];
+    if let Some(asks) = schema_asks.as_array_mut() {
+        asks.push(json!("do"));
+    }
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.push(json!("tasks"));
+    }
+    schema["properties"]["tasks"] = json!({"type": "array", "maxItems": 3, "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["do", "node", "path", "text"],
+        "properties": {"do": {"type": "string", "enum": tasks},
+            "node": {"type": "string", "enum": nodes}, "path": text, "text": text}}});
+    schema
 }
 
 fn numbered(letter: char, lines: impl Iterator<Item = String>) -> String {
@@ -263,10 +324,46 @@ fn computers(nodes: &[(String, String, String)]) -> String {
     )
 }
 
+/// What she can do on which computer, and how to say so.
+fn doing(can: &[Can]) -> String {
+    if can.is_empty() {
+        return String::new();
+    }
+    let lines = can.iter().map(|can| {
+        let tasks = can.tasks.iter().map(|task| task.name());
+        format!("{}: {}", can.name, tasks.collect::<Vec<_>>().join(", "))
+    });
+    let writes = if can.iter().any(|can| can.tasks.contains(&Do::WriteFile)) {
+        "write_file replaces the whole file. "
+    } else {
+        ""
+    };
+    format!(
+        "\nYou can also do things on their computers. Then asks has do, and tasks says what, one entry \
+         for each thing, only from this list:\n{}\
+         do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
+         they wrote it, else empty. text: what the notice or the file says, else empty. mark_in_use \
+         keeps eef's work away from a computer, mark_free lets it back in. Ask instead when you do not \
+         know the computer or the path. {writes}When no entry of the list does \
+         exactly what they want, such as closing an app or deleting something, asks has talk, tasks is \
+         empty and to_person says that you can't do that; never do something else instead. Without do, tasks is an empty list. to_person says that you \
+         asked for it, never that it is done: they hear the result by themselves.\n\
+         They: put a note on the first computer that dinner is ready\n\
+         You: {{\"asks\":[\"do\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+         \"tasks\":[{{\"do\":\"show_notice\",\"node\":\"N1\",\"path\":\"\",\"text\":\"Dinner is ready\"}}],\
+         \"to_person\":\"I asked for it.\"}}\n\
+         They: restart the first computer\n\
+         You: {{\"asks\":[\"talk\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+         \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n",
+        numbered('N', lines)
+    )
+}
+
 /// The question to a model about the newest thing the person wrote.
 pub fn question(
     memory: &Memory,
     nodes: &[(String, String, String)],
+    can: &[Can],
     now: &str,
     history: usize,
 ) -> Value {
@@ -282,9 +379,15 @@ pub fn question(
          have one ongoing conversation with them, which you remember. Be brief, warm and plain. \
          Use the language they write in. When you do not know something or cannot do it, say so.\n\
          You can talk, remember things about them, and keep routines: telling them something at a \
-         time. You cannot do anything else yet: not search the web, open programs, read files or \
-         change devices. Never say that you did.\n\n\
-         {HOW}\n\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.",
+         time. {limits} Never say that you did.\n\n\
+         {HOW}\n{doing}\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.",
+        limits = if can.is_empty() {
+            "You cannot do anything else yet: not search the web, open programs, read files or \
+             change devices."
+        } else {
+            "Besides the tasks below you cannot do anything yet, such as search the web."
+        },
+        doing = doing(can),
         nodes = computers(nodes),
         name = memory.name,
         facts = numbered('F', facts),
@@ -295,7 +398,7 @@ pub fn question(
     let mut left = history;
     let mut recent = Vec::new();
     for said in memory.thread.iter().rev() {
-        let size = said.is.text.len();
+        let size = said.is.brief.as_ref().unwrap_or(&said.is.text).len();
         if size > left && !recent.is_empty() {
             break;
         }
@@ -304,6 +407,7 @@ pub fn question(
     }
     let mut messages: Vec<(&str, String)> = vec![("system", system)];
     for said in recent.into_iter().rev() {
+        let words = said.brief.as_ref().unwrap_or(&said.text);
         let role = match said.by {
             By::Person => "user",
             By::Eve => "assistant",
@@ -311,10 +415,10 @@ pub fn question(
         match messages.last_mut() {
             Some((last, text)) if *last == role => {
                 text.push('\n');
-                text.push_str(&said.text);
+                text.push_str(words);
             }
             Some(("system", _)) if role == "assistant" => {}
-            _ => messages.push((role, said.text.clone())),
+            _ => messages.push((role, words.clone())),
         }
     }
     let messages = messages
@@ -322,7 +426,7 @@ pub fn question(
         .map(|(role, content)| json!({"role": role, "content": content}))
         .collect::<Vec<_>>();
     json!({"messages": messages, "max_tokens": ANSWER_TOKENS, "thinking": false,
-        "waited_for": true, "schema": schema(memory)})
+        "waited_for": true, "schema": schema(memory, can)})
 }
 
 /// What a model answered, or why it is of no use.

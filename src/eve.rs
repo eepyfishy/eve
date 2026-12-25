@@ -4,6 +4,7 @@
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Wish};
+use crate::tasks::{self, Can, Job, Task};
 use crate::watch::{KINDS, Watch};
 use crate::{mind, page};
 use serde_json::{Value, json};
@@ -21,6 +22,8 @@ pub struct Thinking {
     /// The words it is about.
     key: String,
     history: usize,
+    /// What was open to her when she asked.
+    can: Vec<Can>,
 }
 
 pub struct Eve {
@@ -38,6 +41,8 @@ pub struct Eve {
     /// Entries this node has already seen, so each is told once.
     told: BTreeSet<String>,
     watch: Watch,
+    /// The jobs that have started, as far as this node heard.
+    pub running: BTreeSet<String>,
     /// The page as eefn has it.
     shown: Value,
     zone: Box<dyn Zone>,
@@ -57,6 +62,7 @@ impl Eve {
             new_name: false,
             told: BTreeSet::new(),
             watch: Watch::default(),
+            running: BTreeSet::new(),
             shown: Value::Null,
             zone,
             clock,
@@ -117,6 +123,7 @@ impl Eve {
             Some("time") => self.moment(eef, line)?,
             Some("store") => self.news(eef, line)?,
             Some("status") => self.status(eef, line)?,
+            Some("job") => self.job(eef, line)?,
             Some(_) => return Ok(()),
             None => self.thought(eef, line)?,
         }
@@ -172,6 +179,13 @@ impl Eve {
                 let memory = Memory::load(eef, &person)?;
                 if let Some(routine) = memory.routines.iter().find(|r| r.key == value) {
                     self.stop(eef, &memory, &routine.key, &routine.note)?;
+                }
+            }
+            ("leave", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                if memory.jobs.iter().any(|job| job.is.job == value) {
+                    // eef says how it ended, also when it was too late.
+                    eef.call("job.withdraw", json!({"job": value}))?;
                 }
             }
             ("quiet" | "warn", Some(person)) if KINDS.iter().any(|(kind, _)| *kind == value) => {
@@ -298,6 +312,40 @@ impl Eve {
         Ok(())
     }
 
+    /// Something she asked eef to do started or ended. Each is told once.
+    fn job(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        let (Some(person), Some(job)) = (line["person"].as_str(), line["job"].as_str()) else {
+            return Ok(());
+        };
+        let state = line["state"].as_str().unwrap_or_default();
+        if state == "running" {
+            self.running.insert(job.into());
+            return Ok(());
+        }
+        self.running.remove(job);
+        if !self.people(eef)?.iter().any(|known| known == person) {
+            return Ok(());
+        }
+        let memory = Memory::load(eef, person)?;
+        let Some(kept) = memory.jobs.iter().find(|kept| kept.is.job == job) else {
+            return Ok(());
+        };
+        let (say, brief) = tasks::end(&kept.is.tasks, state, &line["parts"]);
+        // On the screen only that it is there, not what a file says.
+        let short = brief.clone().unwrap_or_else(|| say.clone());
+        let key = memory.report(eef, say, brief, &self.node)?;
+        self.told.insert(key);
+        memory.forget(eef, &kept.note)?;
+        self.tell(eef, person, &short)
+    }
+
+    /// Ask eef to do it. An error is eef's no, or that it cannot be reached.
+    fn ask(&self, eef: &mut dyn Eef, memory: &Memory, tasks: Vec<Task>) -> Result<(), String> {
+        let answer = eef.call("job.propose", tasks::proposal(&memory.person, &tasks))?;
+        let job = answer["job"].as_str().ok_or("eef named no job")?.into();
+        memory.add(eef, "job", json!(Job { job, tasks })).map(drop)
+    }
+
     /// A notice, when this is where the person is. One that cannot be shown
     /// is still in the thread.
     fn tell(&mut self, eef: &mut dyn Eef, person: &str, say: &str) -> Result<(), String> {
@@ -331,7 +379,8 @@ impl Eve {
             for said in &memory.thread {
                 let new = self.told.insert(said.key.clone());
                 if new && said.is.tell && now - said.at_ms < NEWS {
-                    self.tell(eef, &person, &said.is.text)?;
+                    let say = said.is.brief.as_ref().unwrap_or(&said.is.text);
+                    self.tell(eef, &person, say)?;
                 }
             }
             self.think(eef, &memory)?;
@@ -369,12 +418,21 @@ impl Eve {
     ) -> Result<(), String> {
         let now = clock::words(&*self.zone, (self.clock)());
         let nodes = self.watch.words((self.clock)());
-        let id = eef.begin("model.run", mind::question(memory, &nodes, &now, history))?;
+        let can = if self.uses.contains("jobs") {
+            // Not knowing it only means that she cannot offer it now.
+            let open = eef.call("job.commands", json!({})).unwrap_or_default();
+            tasks::open(&open, &nodes)
+        } else {
+            vec![]
+        };
+        let question = mind::question(memory, &nodes, &can, &now, history);
+        let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
             id,
             person: memory.person.clone(),
             key,
             history,
+            can,
         });
         Ok(())
     }
@@ -433,7 +491,21 @@ impl Eve {
                         self.miss(eef, "routine", "the model gave a time that does not exist")?;
                     }
                 }
-                let key = memory.say(eef, By::Eve, &thought.to_person, &self.node, false)?;
+                let tasks = thought.tasks(&thinking.can);
+                let mut say = thought.to_person.clone();
+                if tasks.is_empty() {
+                    if thought.wants_done() {
+                        self.miss(eef, "task", "the model chose something that is not open")?;
+                        say = "I didn't get that right, so I did nothing. Which computer, and \
+                               what exactly?"
+                            .into();
+                    }
+                } else if let Err(why) = self.ask(eef, &memory, tasks) {
+                    // Not her promise, which would be wrong now.
+                    self.miss(eef, "job.propose", &why)?;
+                    say = format!("I can't do that: {why}.");
+                }
+                let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
                 self.told.insert(key);
                 Ok(())
             }

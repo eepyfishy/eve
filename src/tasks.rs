@@ -1,0 +1,279 @@
+//! What eve can do on the person's computers through jobs she asks eef for.
+//! A model picks from this list; eve writes the job, and eef decides whether
+//! it is refused, waits for a yes or starts.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const SHOWN: usize = 4000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Do {
+    ShowNotice,
+    ListFolder,
+    ReadFile,
+    WriteFile,
+    OpenApp,
+    MarkInUse,
+    MarkFree,
+}
+
+pub const ALL: [Do; 7] = [
+    Do::ShowNotice,
+    Do::ListFolder,
+    Do::ReadFile,
+    Do::WriteFile,
+    Do::OpenApp,
+    Do::MarkInUse,
+    Do::MarkFree,
+];
+
+impl Do {
+    pub fn name(self) -> &'static str {
+        match self {
+            Do::ShowNotice => "show_notice",
+            Do::ListFolder => "list_folder",
+            Do::ReadFile => "read_file",
+            Do::WriteFile => "write_file",
+            Do::OpenApp => "open_app",
+            Do::MarkInUse => "mark_in_use",
+            Do::MarkFree => "mark_free",
+        }
+    }
+    /// eef's name for it, in the lists of what eve may do.
+    fn command(self) -> &'static str {
+        match self {
+            Do::ShowNotice => "notify.show",
+            Do::ListFolder | Do::ReadFile => "filesystem.read",
+            Do::WriteFile => "filesystem.write",
+            Do::OpenApp => "application.control",
+            Do::MarkInUse | Do::MarkFree => "node.busy",
+        }
+    }
+    fn needs_path(self) -> bool {
+        matches!(
+            self,
+            Do::ListFolder | Do::ReadFile | Do::WriteFile | Do::OpenApp
+        )
+    }
+    fn needs_text(self) -> bool {
+        matches!(self, Do::ShowNotice | Do::WriteFile)
+    }
+}
+
+/// A node with what is open to her there now.
+#[derive(Clone, Debug)]
+pub struct Can {
+    pub node: String,
+    pub name: String,
+    pub tasks: Vec<Do>,
+}
+
+/// From eef's answer about what is open; `names` of the nodes she sees.
+pub fn open(answer: &Value, names: &[(String, String, String)]) -> Vec<Can> {
+    let nodes = answer["nodes"].as_array().into_iter().flatten();
+    let known = nodes.filter_map(|open| {
+        let (node, name, _) = names.iter().find(|(id, ..)| open["node"] == **id)?;
+        let has = |task: &Do| open["commands"].get(task.command()).is_some();
+        let tasks = ALL.into_iter().filter(has).collect::<Vec<_>>();
+        (!tasks.is_empty()).then(|| Can {
+            node: node.clone(),
+            name: name.clone(),
+            tasks,
+        })
+    });
+    // As many as a small model can still read.
+    known.take(20).collect()
+}
+
+/// One thing to do on one node, kept until its end is known.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Task {
+    #[serde(rename = "do")]
+    pub what: Do,
+    pub node: String,
+    /// The node's name, for words.
+    pub on: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// What to write or show. It goes along once and is not kept.
+    #[serde(skip)]
+    pub text: String,
+}
+
+impl Task {
+    pub fn possible(&self, can: &[Can]) -> bool {
+        (!self.what.needs_path() || !self.path.trim().is_empty())
+            && (!self.what.needs_text() || !self.text.trim().is_empty())
+            && can
+                .iter()
+                .any(|can| can.node == self.node && can.tasks.contains(&self.what))
+    }
+
+    /// Without the path or the words: the title stays in eef's history.
+    pub fn title(&self) -> String {
+        let what = match self.what {
+            Do::ShowNotice => "Show a notice",
+            Do::ListFolder => "Look in a folder",
+            Do::ReadFile => "Read a file",
+            Do::WriteFile => "Write or replace a file",
+            Do::OpenApp => "Open an app",
+            Do::MarkInUse => "Keep eef's work away",
+            Do::MarkFree => "Let eef's work back in",
+        };
+        format!("{what} on {}", self.on)
+    }
+
+    fn part(&self, at: usize) -> Value {
+        let (capability, action, params) = match self.what {
+            // eef takes one line of at most 200 bytes as a title.
+            Do::ShowNotice => (
+                "notify.show",
+                "show",
+                json!({"title": short(&one_line(&self.text), 180)}),
+            ),
+            Do::ListFolder => ("filesystem", "list", json!({"path": self.path})),
+            Do::ReadFile => ("filesystem", "read", json!({"path": self.path})),
+            Do::WriteFile => (
+                "filesystem",
+                "write",
+                json!({"path": self.path, "content": self.text}),
+            ),
+            Do::OpenApp => (
+                "application.control",
+                "launch",
+                json!({"application": self.path}),
+            ),
+            Do::MarkInUse => (
+                "node.busy",
+                "set",
+                json!({"mode": "busy", "reason": "asked through eve"}),
+            ),
+            Do::MarkFree => ("node.busy", "clear", json!({})),
+        };
+        let mut part = json!({"part": format!("p{at}"), "node": self.node,
+            "capability": capability, "action": action, "params": params});
+        if at > 0 {
+            part["after"] = json!([format!("p{}", at - 1)]);
+        }
+        part
+    }
+
+    /// What came of it: the words for the person, and the words for a model
+    /// when the first ones hold something from a file or folder. Whoever
+    /// wrote that is not the person, so no model of hers reads it.
+    fn came(&self, data: &Value) -> (String, Option<String>) {
+        let (path, on) = (&self.path, &self.on);
+        match self.what {
+            Do::ShowNotice => (format!("The notice is on {on}."), None),
+            Do::ListFolder => {
+                let entries = data["entries"].as_array().into_iter().flatten();
+                let names = entries.filter_map(|entry| entry.as_str()?.rsplit(['\\', '/']).next());
+                let names = names.collect::<Vec<_>>();
+                let more = if data["truncated"] == true {
+                    "\n… and more."
+                } else {
+                    ""
+                };
+                let list = if names.is_empty() {
+                    "nothing".into()
+                } else {
+                    short(&names.join("\n"), SHOWN)
+                };
+                (
+                    format!("In {path} on {on}:\n{list}{more}"),
+                    Some(format!("I showed you what is in {path} on {on}.")),
+                )
+            }
+            Do::ReadFile => {
+                let content = data["content"].as_str().unwrap_or_default();
+                (
+                    format!("{path} on {on} says:\n{}", short(content, SHOWN)),
+                    Some(format!("I showed you what {path} on {on} says.")),
+                )
+            }
+            Do::WriteFile => (format!("I wrote {path} on {on}."), None),
+            Do::OpenApp => (format!("I opened {path} on {on}."), None),
+            Do::MarkInUse => (format!("eef keeps its work away from {on}."), None),
+            Do::MarkFree => (format!("eef may use {on} again."), None),
+        }
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// At most so many bytes, with a sign that more is missing.
+fn short(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.into();
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Kept in the person's store while a job is open.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Job {
+    pub job: String,
+    pub tasks: Vec<Task>,
+}
+
+pub fn title(tasks: &[Task]) -> String {
+    let more = match tasks.len() {
+        0 | 1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    short(&format!("{}{more}", tasks[0].title()), 180)
+}
+
+/// The job for eef. One after the other, as they were asked for.
+pub fn proposal(person: &str, tasks: &[Task]) -> Value {
+    let parts = tasks.iter().enumerate().map(|(at, task)| task.part(at));
+    json!({"title": title(tasks), "why": "You asked eve to do this.", "person": person,
+        "parts": parts.collect::<Vec<_>>()})
+}
+
+/// What to say when a job has ended, and what a model may know of it.
+pub fn end(tasks: &[Task], state: &str, parts: &Value) -> (String, Option<String>) {
+    match state {
+        "refused" => return ("All right, I left it.".into(), None),
+        "lost" => {
+            let say = "I asked for that, but nobody knows any more what came of it.";
+            return (say.into(), None);
+        }
+        _ => {}
+    }
+    let parts = parts.as_array().into_iter().flatten();
+    let parts = parts
+        .filter_map(|part| Some((part["part"].as_str()?, part)))
+        .collect::<BTreeMap<_, _>>();
+    let (mut say, mut brief, mut hides) = (vec![], vec![], false);
+    for (at, task) in tasks.iter().enumerate() {
+        let part = parts.get(format!("p{at}").as_str());
+        let (words, instead) = match part {
+            Some(part) if part["state"] == "succeeded" => task.came(&part["data"]),
+            Some(part) if part["error"].is_string() => {
+                let why = part["error"].as_str().unwrap_or_default();
+                let why = short(&why.replace('_', " "), 200);
+                (
+                    format!("{}: that did not work ({why}).", task.title()),
+                    None,
+                )
+            }
+            _ => (format!("{}: that was not done.", task.title()), None),
+        };
+        hides |= instead.is_some();
+        brief.push(instead.unwrap_or_else(|| words.clone()));
+        say.push(words);
+    }
+    if say.is_empty() {
+        return ("That job has ended.".into(), None);
+    }
+    (say.join("\n"), hides.then(|| brief.join("\n")))
+}

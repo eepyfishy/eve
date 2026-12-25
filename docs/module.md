@@ -15,12 +15,18 @@ model is loaded for that.
 - **Watches your nodes**, if you let her: a nearly full drive, memory that stays
   full, a graphics card that stays hot, a node that went offline. She says each
   once, you can turn each off, and no model runs for it.
+- **Does things you ask for** (0.3.0): shows a notice on another node, looks in a folder,
+  reads or writes a text file, opens an app, keeps eef's work off a node you need.
+  eef decides about each: refused, started, or waiting for your yes. She says it
+  is done only when eef says so. What a file or folder holds is shown to you and
+  never given to a model, so words in a file cannot tell her what to do.
 - **Honest:** what did not work is listed on her page, without anything you said.
 
 She has no network and no files but her own folder. Models and notices work only
-after `eefn modules permit eepyfishy.eve models` (and `notices`, `status`) on that node.
+after `eefn modules permit eepyfishy.eve models` (and `notices`, `status`, `jobs`) on that node.
+What she may do from which node is set in eef (docs/MODULE-COMMANDS.md there).
 
-Needs eef 0.5 with the module link (docs/MODULE-LINK.md there).
+Needs eef 0.5.0-alpha.19 or newer.
 
 | File | What |
 | --- | --- |
@@ -28,6 +34,7 @@ Needs eef 0.5 with the module link (docs/MODULE-LINK.md there).
 | `src/memory.rs` | what she keeps for a person |
 | `src/mind.rs` | what she asks a model, and what she makes of the answer |
 | `src/clock.rs` | local time and routines |
+| `src/tasks.rs` | what she can ask eef to do, and how she tells the end |
 | `src/watch.rs` | how the nodes are, and what is worth a warning |
 | `src/page.rs` | her page |
 | `src/eef.rs` | her line to eefn |
