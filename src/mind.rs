@@ -67,14 +67,37 @@ pub struct Suggested {
 }
 
 impl Suggested {
-    fn when(&self, zone: &dyn Zone, now: i64, once: bool, repeats: bool) -> When {
+    /// Small models fill in a time and also how long until then, which they
+    /// count badly. The figures the person wrote decide.
+    fn names_a_time(&self, words: &str) -> bool {
+        let Some(at) = self.at.split_once(':') else {
+            return false;
+        };
+        let (Ok(hour), Ok(minute)) = (at.0.parse::<i64>(), at.1.parse::<i64>()) else {
+            return false;
+        };
+        let figures = words
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|figure| figure.parse::<i64>().ok())
+            .collect::<Vec<_>>();
+        let clock = |pair: &[i64]| pair[0] % 12 == hour % 12 && pair[1] == minute;
+        if minute > 0 {
+            return figures.windows(2).any(clock);
+        }
+        // "at 9", but not "in 9 minutes" or "in 2 hours".
+        let span = |figure: &i64| *figure == self.in_minutes || figure * 60 == self.in_minutes;
+        let hours = |figure: &i64| *figure <= 24 && figure % 12 == hour % 12;
+        figures.iter().any(hours) && !figures.iter().any(span)
+    }
+
+    fn when(&self, zone: &dyn Zone, now: i64, once: bool, repeats: bool, words: &str) -> When {
         // Small models fill in both a date and weekdays; what was asked decides.
         let once = if once == repeats {
             self.on_days.is_empty()
         } else {
             once
         };
-        if once && self.in_minutes > 0 {
+        if once && self.in_minutes > 0 && !self.names_a_time(words) {
             return When::after(zone, now, self.in_minutes);
         }
         When {
@@ -141,6 +164,8 @@ impl Thought {
     /// What needs the person's yes.
     pub fn wishes(&self, memory: &Memory, zone: &dyn Zone, now: i64) -> Vec<Wish> {
         let wanted = |what, list: usize| if self.wants(what) { list } else { 0 };
+        let newest = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+        let words = newest.map_or("", |said| said.is.text.as_str());
         let routines = self
             .routines
             .iter()
@@ -166,6 +191,7 @@ impl Thought {
                         now,
                         self.wants(Asks::RemindOnce),
                         self.wants(Asks::RemindRepeatedly),
+                        words,
                     ),
                 },
             });
@@ -334,6 +360,27 @@ fn tongue(memory: &Memory) -> String {
         "Write to_person in the same language as their newest message, and only in that one.{letters} \
          The language of everything else here, and of older messages, does not matter."
     )
+}
+
+#[cfg(test)]
+#[test]
+fn the_time_someone_names_counts_more_than_minutes() {
+    for (words, at, in_minutes, named) in [
+        ("remind me today at 01:59 to drink water", "01:59", 2, true),
+        ("at 5.30 pm", "17:30", 90, true),
+        ("erinnere mich um 9 an den Zahnarzt", "09:00", 420, true),
+        ("in 20 minutes", "20:20", 20, false),
+        ("in 9 minutes", "09:00", 9, false),
+        ("in 2 hours", "14:00", 120, false),
+        ("in half an hour", "18:30", 30, false),
+        ("อีก 5 นาที", "05:00", 5, false),
+        ("in 15 minutes", "", 15, false),
+    ] {
+        let one: Suggested = serde_json::from_value(json!({"at": at, "in_minutes": in_minutes,
+            "on_date": "", "on_days": [], "say": "", "title": ""}))
+        .unwrap();
+        assert_eq!(one.names_a_time(words), named, "{words}");
+    }
 }
 
 #[cfg(test)]
