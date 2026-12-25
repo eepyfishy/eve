@@ -496,8 +496,8 @@ impl Eve {
                 if tasks.is_empty() {
                     if thought.wants_done() {
                         self.miss(eef, "task", "the model chose something that is not open")?;
-                        say = "I didn't get that right, so I did nothing. Which computer, and \
-                               what exactly?"
+                        say = "I did nothing. Either that is turned off for me there, or I got \
+                               it wrong. Which computer, and what exactly?"
                             .into();
                     }
                 } else if let Err(why) = self.ask(eef, &memory, tasks) {

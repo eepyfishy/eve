@@ -672,6 +672,7 @@ fn eef_can_say_no_and_so_can_the_person() {
         here.answer(wrong);
         assert!(here.node.jobs.is_empty());
         assert!(!here.page().contains("I asked for it."), "no empty promise");
+        assert!(here.page().contains("I did nothing."));
     }
     let mut talk = task("read_file", "N1", r"C:\a.txt", "");
     talk["asks"] = json!(["talk"]);
