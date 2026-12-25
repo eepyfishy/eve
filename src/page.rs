@@ -1,0 +1,176 @@
+//! eve's page, described in blocks that any dashboard of eef can draw.
+use crate::eve::Eve;
+use crate::memory::{By, Memory, Wish};
+use serde_json::{Value, json};
+
+/// About how much of the thread the page holds, in bytes.
+const THREAD: usize = 120_000;
+
+fn button(name: &str, label: &str, value: &str, kind: &str) -> Value {
+    json!({"name": name, "label": label, "value": value, "kind": kind})
+}
+
+fn view(badge: String, blocks: Vec<Value>) -> Value {
+    json!({"title": "eve", "badge": badge, "blocks": blocks})
+}
+
+/// Before she knows who uses this PC.
+pub fn who(names: &[(String, String)], new: bool) -> Value {
+    let mut blocks = vec![json!({"type": "text",
+        "text": "Hi, I'm eve. I run on your own nodes all the time, remember what you tell me and \
+                 remind you of things. What I know about you stays on your nodes."})];
+    if names.is_empty() || new {
+        blocks.push(json!({"type": "ask", "name": "call-me",
+            "label": "What should I call you?", "button": "That's me"}));
+    } else {
+        blocks.push(json!({"type": "heading", "text": "Who is here?"}));
+        // A few at a time: a row holds only so many.
+        for some in names.chunks(8) {
+            let buttons = some
+                .iter()
+                .map(|(person, name)| {
+                    let name = if name.is_empty() { "Someone" } else { name };
+                    button("i-am", name, person, "main")
+                })
+                .collect::<Vec<_>>();
+            blocks.push(json!({"type": "buttons", "buttons": buttons}));
+        }
+        blocks.push(json!({"type": "buttons",
+            "buttons": [button("someone-new", "Someone new", "", "plain")]}));
+    }
+    view(String::new(), blocks)
+}
+
+fn wish(wish: &Wish) -> (String, String) {
+    match wish {
+        Wish::Routine { routine } => (
+            format!("{}: {}", routine.title, routine.when.words()),
+            format!("I will say: {}", routine.say),
+        ),
+        Wish::ForgetFact { text, .. } => ("Forget this".into(), text.clone()),
+        Wish::StopRoutine { title, .. } => ("Stop this routine".into(), title.clone()),
+    }
+}
+
+pub fn person(eve: &Eve, memory: &Memory, next: Option<String>, misses: &Value) -> Value {
+    let mut left = THREAD;
+    let mut entries = memory
+        .thread
+        .iter()
+        .rev()
+        .take_while(|said| {
+            let size = said.is.text.len() + 200;
+            let fits = left >= size;
+            left = left.saturating_sub(size);
+            fits
+        })
+        .map(|said| {
+            let mine = said.is.by == By::Person;
+            let from = if mine { memory.name.as_str() } else { "eve" };
+            json!({"id": said.key, "from": from, "mine": mine, "text": said.is.text,
+                "at_ms": said.at_ms})
+        })
+        .collect::<Vec<_>>();
+    entries.reverse();
+    let thinking = eve.thinks_of(&memory.person);
+    if thinking {
+        entries.push(json!({"id": "thinking", "text": "eve is thinking"}));
+    }
+    let mut blocks = vec![
+        json!({"type": "thread", "entries": entries}),
+        json!({"type": "ask", "name": "say", "label": "Write to eve", "button": "Send"}),
+    ];
+    if memory.unanswered().is_some() && !thinking {
+        if let Some((_, why)) = eve.trouble.as_ref().filter(|(p, _)| *p == memory.person) {
+            blocks.push(json!({"type": "text", "text": format!("I could not answer: {why}.")}));
+        }
+        blocks.push(json!({"type": "buttons",
+            "buttons": [button("again", "Try again", "", "plain")]}));
+    }
+    if !memory.wishes.is_empty() {
+        let items = memory.wishes.iter().map(|kept| {
+            let (title, text) = wish(&kept.is);
+            json!({"id": kept.key, "title": title, "text": text, "buttons": [
+                button("yes", "Yes", &kept.key, "main"), button("no", "No", &kept.key, "plain")]})
+        });
+        blocks.push(json!({"type": "heading", "text": "Waiting for your yes"}));
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    for (what, how) in [
+        (
+            "models",
+            "I can't think on this node yet. To let me use its models, run this here:",
+        ),
+        (
+            "notices",
+            "I can't show notices on this node yet. To let me, run this here:",
+        ),
+    ] {
+        if !eve.uses.contains(what) {
+            let text = format!("{how} eefn modules permit eepyfishy.eve {what}");
+            blocks.push(json!({"type": "text", "quiet": true, "text": text}));
+        }
+    }
+    blocks.push(json!({"type": "heading", "text": "Routines"}));
+    if memory.routines.is_empty() {
+        blocks.push(json!({"type": "text", "quiet": true,
+            "text": "None yet. Tell me what to remind you of, and when."}));
+    } else {
+        let items = memory.routines.iter().map(|routine| {
+            json!({"id": routine.key, "title": routine.is.title, "text": routine.is.when.words(),
+                "buttons": [button("stop-routine", "Stop", &routine.key, "remove")]})
+        });
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    blocks.push(json!({"type": "heading", "text": "What I know about you"}));
+    if memory.facts.is_empty() {
+        blocks.push(json!({"type": "text", "quiet": true, "text": "Only your name so far."}));
+    } else {
+        let items = memory.facts.iter().rev().map(|fact| {
+            json!({"id": fact.key, "title": fact.is.text,
+                "buttons": [button("forget-fact", "Forget", &fact.key, "remove")]})
+        });
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    blocks.push(json!({"type": "heading", "text": "What I'm doing"}));
+    let doing = match (thinking, next) {
+        (true, _) => "Thinking about what you wrote.".into(),
+        (false, Some(next)) => format!("Waiting. Next: {next}."),
+        (false, None) => "Waiting for you.".to_owned(),
+    };
+    blocks.push(json!({"type": "text", "quiet": true, "text": doing}));
+    let misses = misses["notes"].as_array().into_iter().flatten().rev().map(|note| {
+        let data = &note["change"]["data"];
+        json!({"id": crate::memory::key(&note["id"]), "title": data["what"], "text": data["why"]})
+    });
+    let misses = misses.collect::<Vec<_>>();
+    if !misses.is_empty() {
+        blocks.push(json!({"type": "heading", "text": "What didn't work lately"}));
+        blocks.push(json!({"type": "list", "items": misses}));
+    }
+    let end = if eve.sure {
+        blocks.push(
+            json!({"type": "text", "text": "Forget our conversation, your routines and \
+            everything I know about you, on every node? This cannot be undone."}),
+        );
+        vec![
+            button("keep-me", "Keep it", "", "main"),
+            button("forget-me-now", "Forget everything", "", "remove"),
+        ]
+    } else {
+        vec![
+            button("not-me", &format!("I'm not {}", memory.name), "", "plain"),
+            button("forget-me", "Forget everything about me", "", "remove"),
+        ]
+    };
+    blocks.push(json!({"type": "buttons", "buttons": end}));
+    let waiting = memory.wishes.len();
+    view(
+        if waiting > 0 {
+            waiting.to_string()
+        } else {
+            String::new()
+        },
+        blocks,
+    )
+}

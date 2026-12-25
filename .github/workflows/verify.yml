@@ -1,0 +1,30 @@
+name: Verify eve
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Pack the module
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pack/bin | Out-Null
+          Copy-Item module.json, LICENSE pack
+          Copy-Item target/release/eve.exe pack/bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eve-module
+          path: pack
+          if-no-files-found: error

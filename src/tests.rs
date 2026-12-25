@@ -1,0 +1,489 @@
+use crate::clock::tests::{Ahead, FRIDAY};
+use crate::eef::Eef;
+use crate::eve::Eve;
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+thread_local! {
+    static NOW: Cell<i64> = const { Cell::new(FRIDAY) };
+}
+fn now() -> i64 {
+    NOW.get()
+}
+const MINUTE: i64 = 60_000;
+
+/// What the nodes share, as eefn keeps it.
+#[derive(Default)]
+struct Shared {
+    people: Vec<String>,
+    notes: BTreeMap<String, Vec<Value>>,
+    values: BTreeMap<(String, String), Value>,
+    wakes: BTreeMap<(String, String), i64>,
+    last: u64,
+}
+
+/// One node with eve on it.
+struct Node {
+    name: String,
+    uses: Vec<&'static str>,
+    shared: Rc<RefCell<Shared>>,
+    page: Value,
+    notices: Vec<String>,
+    asked: Vec<(u64, Value)>,
+}
+
+impl Eef for Node {
+    fn begin(&mut self, call: &str, params: Value) -> Result<u64, String> {
+        assert_eq!(call, "model.run");
+        assert!(self.uses.contains(&"models"));
+        let id = self.asked.len() as u64 + 1;
+        self.asked.push((id, params));
+        Ok(id)
+    }
+
+    fn call(&mut self, call: &str, params: Value) -> Result<Value, String> {
+        let mut shared = self.shared.borrow_mut();
+        let person = params["person"].as_str().unwrap_or_default().to_owned();
+        let name = params["name"].as_str().unwrap_or_default().to_owned();
+        if !person.is_empty() && !shared.people.contains(&person) {
+            return Err("nobody by that id".into());
+        }
+        Ok(match call {
+            "about" => json!({"node": self.name, "uses": self.uses}),
+            "people.list" => json!({"people": shared.people}),
+            "people.add" => {
+                let person = format!("p{}", shared.people.len() + 1);
+                shared.people.push(person.clone());
+                json!({"person": person})
+            }
+            "people.remove" => {
+                shared.people.retain(|p| *p != person);
+                shared.notes.remove(&person);
+                shared.values.retain(|(p, _), _| *p != person);
+                json!({})
+            }
+            "store.add" => {
+                shared.last += 1;
+                let id = json!({"author": self.name, "number": shared.last});
+                let note = json!({"id": id, "clock": shared.last, "at_ms": now(),
+                    "change": {"do": "note", "kind": params["kind"], "data": params["data"]}});
+                shared.notes.entry(person).or_default().push(note);
+                json!({"note": id})
+            }
+            "store.notes" => {
+                let notes = shared.notes.get(&person).cloned().unwrap_or_default();
+                let of = notes
+                    .into_iter()
+                    .filter(|n| n["change"]["kind"] == params["kind"]);
+                json!({"notes": of.collect::<Vec<_>>()})
+            }
+            "store.forget" => {
+                let notes = shared.notes.entry(person).or_default();
+                let held = notes.len();
+                notes.retain(|note| note["id"] != params["note"]);
+                assert_eq!(notes.len() + 1, held, "it forgets what is there");
+                json!({})
+            }
+            "store.get" => json!({"data": shared.values.get(&(person, name))}),
+            "store.set" => {
+                shared.values.insert((person, name), params["data"].clone());
+                json!({})
+            }
+            "wake.at" => {
+                match params["at_ms"].as_i64() {
+                    Some(at) => shared.wakes.insert((person, name), at),
+                    None => shared.wakes.remove(&(person, name)),
+                };
+                json!({})
+            }
+            "notice.show" => {
+                assert!(self.uses.contains(&"notices"));
+                self.notices.push(params["title"].as_str().unwrap().into());
+                json!({})
+            }
+            "page.show" => {
+                self.page = params;
+                json!({})
+            }
+            other => panic!("eefn knows no {other}"),
+        })
+    }
+}
+
+struct Place {
+    eve: Eve,
+    node: Node,
+    folder: std::path::PathBuf,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl Place {
+    fn new(name: &str, uses: &[&'static str], shared: &Rc<RefCell<Shared>>) -> Self {
+        static NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!("eve-{}-{number}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut place = Self {
+            eve: Eve::new(folder.clone(), Box::new(Ahead), now),
+            node: Node {
+                name: name.into(),
+                uses: uses.to_vec(),
+                shared: shared.clone(),
+                page: Value::Null,
+                notices: vec![],
+                asked: vec![],
+            },
+            folder,
+        };
+        place.eve.start(&mut place.node).unwrap();
+        place
+    }
+    fn again(&mut self) {
+        self.eve = Eve::new(self.folder.clone(), Box::new(Ahead), now);
+        self.eve.start(&mut self.node).unwrap();
+    }
+    fn hear(&mut self, line: Value) {
+        self.eve.hear(&mut self.node, &line).unwrap();
+    }
+    fn press(&mut self, name: &str, value: &str) {
+        self.hear(json!({"event": "page", "name": name, "value": value}));
+    }
+    fn news(&mut self) {
+        self.hear(json!({"event": "store"}));
+    }
+    /// The model answers the newest question.
+    fn answer(&mut self, thought: Value) {
+        let (id, _) = self.node.asked.last().unwrap();
+        self.hear(json!({"id": id, "result": {"text": thought.to_string(), "complete": true}}));
+    }
+    fn page(&self) -> String {
+        self.node.page.to_string()
+    }
+    /// The value behind the first button with this name.
+    fn button(&self, name: &str) -> String {
+        let blocks = self.node.page["blocks"].as_array().unwrap();
+        let items = blocks
+            .iter()
+            .filter_map(|b| b["items"].as_array())
+            .flatten();
+        let mut buttons = items
+            .chain(blocks)
+            .filter_map(|b| b["buttons"].as_array())
+            .flatten();
+        let button = buttons.find(|b| b["name"] == name);
+        button.unwrap_or_else(|| panic!("no {name}"))["value"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+    /// Whether the page is within what eefn accepts.
+    fn check(&self) {
+        assert!(self.page().len() < 256 * 1024);
+        assert!(self.node.page["blocks"].as_array().unwrap().len() <= 64);
+    }
+}
+
+fn reply(text: &str) -> Value {
+    json!({"to_person": text})
+}
+const ALL: &[&str] = &["models", "notices"];
+
+#[test]
+fn one_conversation_that_outlives_a_restart() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    assert!(here.page().contains("What should I call you?"));
+    here.press("call-me", "  Mika ");
+    here.press("say", "I like tea");
+    assert!(here.page().contains("eve is thinking"));
+    let question = here.node.asked[0].1.clone();
+    assert_eq!(question["waited_for"], true);
+    let messages = question["messages"].as_array().unwrap();
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Friday 2026-12-25 11:20")
+    );
+    assert_eq!(
+        messages[1],
+        json!({"role": "user", "content": "I like tea"})
+    );
+
+    let mut thought = reply("Noted!");
+    thought["remember"] = json!(["Likes tea", "Likes tea"]);
+    here.answer(thought);
+    assert!(here.page().contains("Noted!") && !here.page().contains("eve is thinking"));
+    here.again();
+    here.check();
+    assert!(
+        here.page().contains("I like tea"),
+        "she still knows who is here and what was said"
+    );
+    let memory = crate::memory::Memory::load(&mut here.node, "p1").unwrap();
+    memory.learn(&mut here.node, "likes tea.").unwrap();
+    memory.learn(&mut here.node, "F1: Likes tea").unwrap();
+    here.press("say", "what do I like?");
+    let question = here.node.asked[1].1.to_string();
+    assert!(question.contains("F1: Likes tea") && !question.contains("F2: Likes tea"));
+    let roles = here.node.asked[1].1["messages"].as_array().unwrap().iter();
+    let roles = roles
+        .map(|m| m["role"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+
+    // Stopped while she was thinking: she takes the question up again.
+    here.again();
+    assert_eq!(here.node.asked.len(), 3);
+    here.answer(reply("Tea."));
+    let fact = here.button("forget-fact");
+    here.press("forget-fact", &fact);
+    assert!(!here.page().contains("Likes tea"));
+}
+
+#[test]
+fn a_routine_starts_only_after_a_yes_and_then_goes_on() {
+    NOW.set(FRIDAY);
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "remind me to back up my photos every sunday evening");
+    let mut thought = reply("Every Sunday at 19:00, is that right?");
+    thought["routines"] = json!([
+        {"title": "Back up photos", "say": "Time to back up your photos.", "at": "19:00",
+            "on_days": ["sun"]},
+        {"title": "Nonsense", "say": "x", "at": "late"}]);
+    here.answer(thought);
+    assert!(shared.borrow().wakes.is_empty(), "nothing starts by itself");
+    assert_eq!(here.node.page["badge"], "1");
+    let yes = here.button("yes");
+    here.press("yes", &yes);
+    assert_eq!(here.node.page["badge"], "");
+    let ((person, name), at) = shared
+        .borrow()
+        .wakes
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), *v))
+        .unwrap();
+    assert!(
+        here.page()
+            .contains("Next: Back up photos, Sunday 2026-12-27 19:00")
+    );
+
+    NOW.set(at + 500);
+    here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    assert_eq!(here.node.notices, ["Time to back up your photos."]);
+    let key = (person.clone(), name.clone());
+    assert_eq!(
+        shared.borrow().wakes[&key],
+        at + 7 * 24 * 60 * MINUTE,
+        "and the week after"
+    );
+    assert!(here.eve.thinking.is_none(), "no model is needed for that");
+
+    // Everything was off: told late, and she says when it was meant for.
+    NOW.set(at + 8 * 24 * 60 * MINUTE);
+    here.hear(json!({"event": "time", "person": person, "name": name,
+        "at_ms": at + 7 * 24 * 60 * MINUTE}));
+    assert!(here.node.notices[1].ends_with("(Sunday 2027-01-03 19:00)"));
+
+    let stop = here.button("stop-routine");
+    here.press("stop-routine", &stop);
+    assert!(!shared.borrow().wakes.contains_key(&key) && here.page().contains("None yet."));
+    // One that was already stopped says nothing.
+    here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    assert_eq!(here.node.notices.len(), 2);
+    NOW.set(FRIDAY);
+}
+
+#[test]
+fn something_once_is_over_after_it() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "tell me at 12 to eat");
+    let mut thought = reply("At 12:00?");
+    thought["routines"] =
+        json!([{"title": "Eat", "say": "Eat!", "at": "12:00", "on_date": "2026-12-25"}]);
+    here.answer(thought);
+    let yes = here.button("yes");
+    here.press("yes", &yes);
+    let ((person, name), at) = shared
+        .borrow()
+        .wakes
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), *v))
+        .unwrap();
+    NOW.set(at);
+    here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    assert_eq!(here.node.notices, ["Eat!"]);
+    assert!(here.page().contains("None yet."));
+    NOW.set(FRIDAY);
+}
+
+#[test]
+fn a_node_without_a_model_lets_another_answer() {
+    let shared = Rc::default();
+    let (mut desk, mut lap) = (
+        Place::new("desk", ALL, &shared),
+        Place::new("lap", &["notices"], &shared),
+    );
+    lap.press("call-me", "Mika");
+    desk.news();
+    assert!(desk.page().contains("Who is here?"));
+    lap.press("say", "hello");
+    assert!(lap.node.asked.is_empty() && lap.page().contains("eefn modules permit"));
+    desk.news();
+    assert_eq!(desk.node.asked.len(), 1);
+    desk.answer(reply("Hi Mika"));
+    lap.news();
+    assert!(lap.page().contains("Hi Mika") && !lap.page().contains("Try again"));
+    assert!(lap.node.notices.is_empty(), "an answer is no notice");
+
+    // Written where there is a model: only that node answers.
+    let mika = desk.button("i-am");
+    desk.press("i-am", &mika);
+    desk.press("say", "and here?");
+    lap.news();
+    assert!(lap.node.asked.is_empty());
+    desk.answer(reply("Also here"));
+
+    // A reminder told by one node shows a notice where they are, once.
+    let mut thought = reply("Right?");
+    thought["routines"] =
+        json!([{"title": "Eat", "say": "Eat!", "at": "12:00", "on_days": ["fri"]}]);
+    desk.press("say", "food");
+    desk.answer(thought);
+    let yes = desk.button("yes");
+    desk.press("yes", &yes);
+    let ((person, name), at) = shared
+        .borrow()
+        .wakes
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), *v))
+        .unwrap();
+    NOW.set(at);
+    desk.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    lap.news();
+    lap.news();
+    assert_eq!(
+        [&desk.node.notices, &lap.node.notices],
+        [&["Eat!"], &["Eat!"]]
+    );
+    NOW.set(FRIDAY);
+}
+
+#[test]
+fn people_are_kept_apart_and_can_be_forgotten() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "my secret");
+    here.answer(reply("Safe with me"));
+    here.press("not-me", "");
+    assert!(!here.page().contains("my secret"));
+    here.press("say", "nobody is here");
+    here.press("someone-new", "");
+    here.press("call-me", "Ren");
+    assert!(!here.page().contains("my secret"));
+    here.press("say", "hello");
+    assert!(!here.node.asked[1].1.to_string().contains("my secret"));
+    // Forgotten while a model still thinks about their words.
+    here.press("forget-me-now", "");
+    assert_eq!(shared.borrow().people.len(), 2, "only after the question");
+    here.press("forget-me", "");
+    assert!(here.page().contains("cannot be undone"));
+    here.press("forget-me-now", "");
+    here.answer(reply("too late"));
+    assert_eq!(shared.borrow().people, ["p1"]);
+    assert!(here.page().contains("Who is here?") && here.page().contains("Mika"));
+}
+
+#[test]
+fn what_a_model_gets_wrong_does_no_harm() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "hello");
+    let id = here.node.asked[0].0;
+    here.hear(json!({"id": id, "result": {"text": "{\"to_person\": \"Hel", "complete": false}}));
+    assert!(here.page().contains("cut off") && here.page().contains("Try again"));
+    here.press("again", "");
+    let id = here.node.asked[1].0;
+    here.hear(json!({"id": id, "error": "the request exceeds the available context size"}));
+    assert_eq!(here.node.asked.len(), 3, "once more with less");
+    here.hear(json!({"id": 99, "result": {}}));
+    let mut thought = reply("ok");
+    thought["forget"] = json!(["F0", "F1", "R1", "x"]);
+    thought["stop_routines"] = json!(["R3"]);
+    here.answer(thought);
+    assert_eq!(
+        here.node.page["badge"], "",
+        "numbers that mean nothing are nothing"
+    );
+
+    // More written while she thinks: she answers all of it, once.
+    here.press("say", "one");
+    here.press("say", "two");
+    let asked = here.node.asked.len();
+    here.answer(reply("to one"));
+    assert_eq!(here.node.asked.len(), asked + 1);
+    assert!(!here.page().contains("to one"));
+    let messages = here.node.asked[asked].1["messages"].clone();
+    assert_eq!(
+        messages.as_array().unwrap().last().unwrap()["content"],
+        "one\ntwo"
+    );
+    here.answer(reply("to both"));
+    assert!(here.page().contains("to both"));
+
+    // A very long conversation still fits in the page and the question.
+    for _ in 0..150 {
+        here.press("say", &"long ".repeat(800));
+        here.answer(reply(&"answer ".repeat(300)));
+    }
+    here.check();
+    assert!(here.node.asked.last().unwrap().1.to_string().len() < 40_000);
+    // What did not work holds nothing that was said.
+    let misses = shared.borrow().notes[""]
+        .iter()
+        .map(Value::to_string)
+        .collect::<String>();
+    assert!(misses.contains("cut off") && !misses.contains("hello"));
+}
+
+#[test]
+fn only_what_was_asked_for_counts() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let person = crate::eef::Eef::call(&mut here.node, "people.list", json!({})).unwrap()["people"]
+        [0]
+    .as_str()
+    .unwrap()
+    .to_owned();
+    let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
+    let thought = |asks: &str| -> crate::mind::Thought {
+        serde_json::from_value(json!({"asks": [asks], "remember": ["Likes tea"],
+            "routines": [{"title": "Eat", "say": "Eat!", "at": "12:00", "on_days": ["fri"]}]}))
+        .unwrap()
+    };
+    let wishes = |asks| thought(asks).wishes(&memory, &crate::clock::Here, 0).len();
+    assert_eq!((wishes("talk"), thought("talk").facts().len()), (0, 0));
+    let days = |asks| match &thought(asks).wishes(&memory, &crate::clock::Here, 0)[..] {
+        [crate::memory::Wish::Routine { routine }] => routine.when.days.len(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((days("remind_once"), days("remind_repeatedly")), (0, 1));
+    assert_eq!(thought("remember").facts().len(), 1);
+}

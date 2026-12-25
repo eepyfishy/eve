@@ -1,0 +1,454 @@
+//! eve herself: always there, doing nothing until something happens. What
+//! happens comes in one at a time: someone wrote, a moment came, another node
+//! remembered something, a model answered.
+use crate::clock::{self, MINUTE, Zone};
+use crate::eef::{Eef, answer};
+use crate::memory::{By, Kept, Memory, Wish};
+use crate::{mind, page};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// A question that waited longer than this is not answered by itself.
+const FRESH: i64 = 60 * MINUTE;
+/// Another node's news is worth a notice only for this long.
+const NEWS: i64 = 15 * MINUTE;
+
+pub struct Thinking {
+    id: u64,
+    person: String,
+    /// The words it is about.
+    key: String,
+    history: usize,
+}
+
+pub struct Eve {
+    /// Which of the people she knows uses this PC's account.
+    here: PathBuf,
+    pub person: Option<String>,
+    pub node: String,
+    pub uses: BTreeSet<String>,
+    pub thinking: Option<Thinking>,
+    /// Why the last question has no answer, and whose question it was.
+    pub trouble: Option<(String, String)>,
+    /// The person pressed "forget everything about me" once.
+    pub sure: bool,
+    pub new_name: bool,
+    /// Entries this node has already seen, so each is told once.
+    told: BTreeSet<String>,
+    zone: Box<dyn Zone>,
+    clock: fn() -> i64,
+}
+
+impl Eve {
+    pub fn new(folder: PathBuf, zone: Box<dyn Zone>, clock: fn() -> i64) -> Self {
+        Self {
+            here: folder.join("here.json"),
+            person: None,
+            node: String::new(),
+            uses: BTreeSet::new(),
+            thinking: None,
+            trouble: None,
+            sure: false,
+            new_name: false,
+            told: BTreeSet::new(),
+            zone,
+            clock,
+        }
+    }
+
+    fn people(&self, eef: &mut dyn Eef) -> Result<Vec<String>, String> {
+        let people = eef.call("people.list", json!({}))?;
+        Ok(serde_json::from_value(people["people"].clone()).unwrap_or_default())
+    }
+
+    /// Begin, or begin again: she goes on where she was.
+    pub fn start(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        self.about(eef)?;
+        let people = self.people(eef)?;
+        let here = std::fs::read(&self.here).ok();
+        self.person = here
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|person| people.contains(person));
+        for person in &people {
+            let memory = Memory::load(eef, person)?;
+            self.told
+                .extend(memory.thread.iter().map(|said| said.key.clone()));
+            self.think(eef, &memory)?;
+        }
+        self.show(eef)
+    }
+
+    fn about(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        let about = eef.call("about", json!({}))?;
+        self.node = about["node"].as_str().unwrap_or_default().into();
+        self.uses = serde_json::from_value(about["uses"].clone()).unwrap_or_default();
+        Ok(())
+    }
+
+    fn is(&mut self, person: Option<String>) -> Result<(), String> {
+        let done = match &person {
+            Some(person) => std::fs::write(&self.here, json!(person).to_string()),
+            None => std::fs::remove_file(&self.here),
+        };
+        done.map_err(|_| "who is here could not be kept".to_owned())?;
+        self.person = person;
+        self.sure = false;
+        self.new_name = false;
+        Ok(())
+    }
+
+    /// Something happened: a line from eefn.
+    pub fn hear(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        match line["event"].as_str() {
+            Some("page") => {
+                let text = |name: &str| line[name].as_str().unwrap_or_default();
+                self.done(eef, text("name"), text("value"))?;
+            }
+            Some("time") => self.moment(eef, line)?,
+            Some("store") => self.news(eef, line)?,
+            Some(_) => return Ok(()),
+            None => self.thought(eef, line)?,
+        }
+        self.show(eef)
+    }
+
+    fn done(&mut self, eef: &mut dyn Eef, name: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        match (name, self.person.clone()) {
+            ("i-am", _) => {
+                if self.people(eef)?.iter().any(|person| person == value) {
+                    self.is(Some(value.into()))?;
+                }
+            }
+            ("call-me", _) if !value.is_empty() => {
+                let person = eef.call("people.add", json!({}))?;
+                let person = person["person"].as_str().ok_or("nobody was added")?;
+                let name = value.chars().take(60).collect::<String>();
+                Memory::load(eef, person)?.set(eef, "name", json!(name))?;
+                self.is(Some(person.into()))?;
+            }
+            ("someone-new", _) => self.new_name = true,
+            ("not-me", _) => self.is(None)?,
+            ("say", Some(person)) if !value.is_empty() => {
+                let memory = Memory::load(eef, &person)?;
+                let key = memory.say(eef, By::Person, value, &self.node, false)?;
+                self.told.insert(key);
+                self.trouble = None;
+                let memory = Memory::load(eef, &person)?;
+                self.think(eef, &memory)?;
+            }
+            ("again", Some(person)) => {
+                self.trouble = None;
+                let memory = Memory::load(eef, &person)?;
+                self.think(eef, &memory)?;
+            }
+            ("yes" | "no", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                if let Some(wish) = memory.wishes.iter().find(|wish| wish.key == value) {
+                    if name == "yes" {
+                        self.grant(eef, &memory, wish)?;
+                    }
+                    memory.forget(eef, &wish.note)?;
+                }
+            }
+            ("forget-fact", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                if let Some(fact) = memory.facts.iter().find(|fact| fact.key == value) {
+                    memory.forget(eef, &fact.note)?;
+                }
+            }
+            ("stop-routine", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                if let Some(routine) = memory.routines.iter().find(|r| r.key == value) {
+                    self.stop(eef, &memory, &routine.key, &routine.note)?;
+                }
+            }
+            ("forget-me", Some(_)) => self.sure = true,
+            ("keep-me", _) => self.sure = false,
+            ("forget-me-now", Some(person)) if self.sure => {
+                eef.call("people.remove", json!({"person": person}))?;
+                self.is(None)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The person said yes.
+    fn grant(&self, eef: &mut dyn Eef, memory: &Memory, wish: &Kept<Wish>) -> Result<(), String> {
+        match &wish.is {
+            Wish::Routine { routine } => {
+                // The time may have passed while it waited for the yes.
+                if let Some(at) = routine.when.next(&*self.zone, (self.clock)()) {
+                    let key = memory.add(eef, "routine", json!(routine))?;
+                    self.wake(eef, &memory.person, &key, Some(at))?;
+                }
+            }
+            Wish::ForgetFact { note, .. } => memory.forget(eef, note)?,
+            Wish::StopRoutine { note, .. } => {
+                self.stop(eef, memory, &crate::memory::key(note), note)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(
+        &self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        key: &str,
+        note: &Value,
+    ) -> Result<(), String> {
+        self.wake(eef, &memory.person, key, None)?;
+        memory.forget(eef, note)
+    }
+
+    fn wake(
+        &self,
+        eef: &mut dyn Eef,
+        person: &str,
+        key: &str,
+        at: Option<i64>,
+    ) -> Result<(), String> {
+        let name = format!("routine-{key}");
+        eef.call(
+            "wake.at",
+            json!({"person": person, "name": name, "at_ms": at}),
+        )
+        .map(drop)
+    }
+
+    /// The moment of a routine has come.
+    fn moment(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        let (Some(person), Some(name)) = (line["person"].as_str(), line["name"].as_str()) else {
+            return Ok(());
+        };
+        let memory = Memory::load(eef, person)?;
+        let Some(key) = name.strip_prefix("routine-") else {
+            return Ok(());
+        };
+        let Some(routine) = memory.routines.iter().find(|routine| routine.key == key) else {
+            return Ok(());
+        };
+        let now = (self.clock)();
+        // First what comes next: if she stops halfway, she is late once
+        // instead of silent from then on.
+        match routine.is.when.next(&*self.zone, now) {
+            Some(at) if routine.is.when.repeats() => self.wake(eef, person, key, Some(at))?,
+            _ => memory.forget(eef, &routine.note)?,
+        }
+        let meant = line["at_ms"].as_i64().unwrap_or(now);
+        let say = if now - meant > NEWS {
+            let meant = clock::words(&*self.zone, meant);
+            format!("{} ({meant})", routine.is.say)
+        } else {
+            routine.is.say.clone()
+        };
+        let key = memory.say(eef, By::Eve, &say, &self.node, true)?;
+        self.told.insert(key);
+        self.tell(eef, person, &say)
+    }
+
+    /// A notice, when this is where the person is. One that cannot be shown
+    /// is still in the thread.
+    fn tell(&mut self, eef: &mut dyn Eef, person: &str, say: &str) -> Result<(), String> {
+        self.about(eef)?;
+        if self.person.as_deref() == Some(person) && self.uses.contains("notices") {
+            let title = say.chars().take(180).collect::<String>();
+            if let Err(error) = eef.call("notice.show", json!({"title": title})) {
+                self.miss(eef, "notice.show", &error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Another node added something to what she knows.
+    fn news(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        let people = self.people(eef)?;
+        if self
+            .person
+            .as_ref()
+            .is_some_and(|person| !people.contains(person))
+        {
+            // They were forgotten, on another node.
+            self.is(None)?;
+        }
+        for person in people {
+            if line["person"].as_str().is_some_and(|only| only != person) {
+                continue;
+            }
+            let memory = Memory::load(eef, &person)?;
+            let now = (self.clock)();
+            for said in &memory.thread {
+                let new = self.told.insert(said.key.clone());
+                if new && said.is.tell && now - said.at_ms < NEWS {
+                    self.tell(eef, &person, &said.is.text)?;
+                }
+            }
+            self.think(eef, &memory)?;
+        }
+        Ok(())
+    }
+
+    /// Answer what the person wrote last, when that is for this node to do:
+    /// it was written here, or the node it was written on asked for help.
+    fn think(&mut self, eef: &mut dyn Eef, memory: &Memory) -> Result<(), String> {
+        let Some(last) = memory.unanswered() else {
+            return Ok(());
+        };
+        let asked = memory.help.as_ref() == Some(&last.key);
+        let mine = last.is.node == self.node;
+        if self.thinking.is_some() || (self.clock)() - last.at_ms > FRESH || !(mine || asked) {
+            return Ok(());
+        }
+        self.about(eef)?;
+        if !self.uses.contains("models") {
+            if mine {
+                self.ask_others(eef, memory, &last.key, "she may not use a model here yet")?;
+            }
+            return Ok(());
+        }
+        self.begin(eef, memory, last.key.clone(), mind::HISTORY)
+    }
+
+    fn begin(
+        &mut self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        key: String,
+        history: usize,
+    ) -> Result<(), String> {
+        let now = clock::words(&*self.zone, (self.clock)());
+        let id = eef.begin("model.run", mind::question(memory, &now, history))?;
+        self.thinking = Some(Thinking {
+            id,
+            person: memory.person.clone(),
+            key,
+            history,
+        });
+        Ok(())
+    }
+
+    /// This node cannot answer; one that has a model may.
+    fn ask_others(
+        &mut self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        key: &str,
+        why: &str,
+    ) -> Result<(), String> {
+        if memory.help.as_deref() != Some(key) {
+            memory.set(eef, "help", json!(key))?;
+        }
+        self.trouble = Some((memory.person.clone(), why.into()));
+        Ok(())
+    }
+
+    /// A model answered.
+    fn thought(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        let Some(thinking) = self.thinking.take_if(|thinking| line["id"] == thinking.id) else {
+            return Ok(());
+        };
+        if !self.people(eef)?.contains(&thinking.person) {
+            return Ok(());
+        }
+        let memory = Memory::load(eef, &thinking.person)?;
+        if memory.unanswered().map(|last| &last.key) != Some(&thinking.key) {
+            // Another node was faster, or they wrote more meanwhile: then she
+            // thinks about all of it.
+            return self.think(eef, &memory);
+        }
+        let result = answer(line).and_then(|result| mind::understand(&result));
+        match result {
+            Ok(thought) => {
+                self.trouble = None;
+                // Small models like to say things twice.
+                let facts = thought.facts().iter().map(|text| text.trim());
+                for text in facts.collect::<BTreeSet<_>>() {
+                    memory.learn(eef, text)?;
+                }
+                let mut wishes = thought.wishes(&memory, &*self.zone, (self.clock)());
+                wishes.dedup();
+                for wish in wishes {
+                    let possible = match &wish {
+                        Wish::Routine { routine } => {
+                            !routine.title.is_empty()
+                                && routine.when.next(&*self.zone, (self.clock)()).is_some()
+                        }
+                        _ => true,
+                    };
+                    if possible {
+                        memory.wish(eef, wish)?;
+                    } else {
+                        self.miss(eef, "routine", "the model gave a time that does not exist")?;
+                    }
+                }
+                let key = memory.say(eef, By::Eve, &thought.to_person, &self.node, false)?;
+                self.told.insert(key);
+                Ok(())
+            }
+            Err(why) => {
+                self.miss(eef, "model.run", &why)?;
+                // Too much for a small model: once more with less of it.
+                if why.contains("context") && thinking.history > mind::HISTORY / 4 {
+                    return self.begin(eef, &memory, thinking.key, thinking.history / 3);
+                }
+                self.ask_others(eef, &memory, &thinking.key, &why)
+            }
+        }
+    }
+
+    /// What did not work, without anything a person said: this is what eef
+    /// or eve should do better.
+    fn miss(&self, eef: &mut dyn Eef, what: &str, why: &str) -> Result<(), String> {
+        let why = why.chars().take(300).collect::<String>();
+        let data = json!({"v": 1, "what": what, "why": why, "node": self.node});
+        eef.call("store.add", json!({"kind": "miss", "data": data}))
+            .map(drop)
+    }
+
+    /// Something went wrong while handling a line. She goes on.
+    pub fn failed(&mut self, eef: &mut dyn Eef, why: &str) {
+        eprintln!("something did not work: {why}");
+        if let Some(person) = &self.person {
+            self.trouble = Some((person.clone(), why.into()));
+        }
+        let _ = self.miss(eef, "eve", why);
+        let _ = self.show(eef);
+    }
+
+    pub fn show(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        let view = match self.person.clone() {
+            Some(person) => {
+                self.about(eef)?;
+                let misses = eef.call("store.notes", json!({"kind": "miss", "limit": 5}))?;
+                let memory = Memory::load(eef, &person)?;
+                let next = memory.routines.iter().filter_map(|routine| {
+                    let at = routine.is.when.next(&*self.zone, (self.clock)())?;
+                    Some((
+                        at,
+                        format!("{}, {}", routine.is.title, clock::words(&*self.zone, at)),
+                    ))
+                });
+                let next = next.min().map(|(_, words)| words);
+                page::person(self, &memory, next, &misses)
+            }
+            None => {
+                let mut names = Vec::new();
+                for person in self.people(eef)? {
+                    let name = Memory::load(eef, &person)?.name;
+                    names.push((person, name));
+                }
+                page::who(&names, self.new_name)
+            }
+        };
+        eef.call("page.show", view).map(drop)
+    }
+
+    pub fn thinks_of(&self, person: &str) -> bool {
+        self.thinking
+            .as_ref()
+            .is_some_and(|thinking| thinking.person == person)
+    }
+}

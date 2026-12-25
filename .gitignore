@@ -10,3 +10,4 @@ private/
 secrets/
 .DS_Store
 Thumbs.db
+target/

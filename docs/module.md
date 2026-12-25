@@ -1,0 +1,32 @@
+# The eve module
+
+The first eve that runs: a small program that is always on, as a sandboxed
+module of [eef](https://github.com/eepyfishy/eef). It is not a chat bot. There is
+one ongoing conversation with each person, and between events eve only waits; no
+model is loaded for that.
+
+- **Remembers** what you tell her, per person, on your own nodes. Every memory is
+  on her page with a button to forget it.
+- **Routines:** she says something at a time you agreed on. Nothing starts before
+  you press Yes, and no model is needed when the moment comes.
+- **Models are parts, not eve.** She asks eef for an answer, never for a model by
+  name. Another one can take its place without her losing anything.
+- **Several nodes:** on a node without a model, another of your nodes answers.
+- **Honest:** what did not work is listed on her page, without anything you said.
+
+She has no network and no files but her own folder. Models and notices work only
+after `eefn modules permit eepyfishy.eve models` (and `notices`) on that node.
+
+Needs eef 0.5 with the module link (docs/MODULE-LINK.md there).
+
+| File | What |
+| --- | --- |
+| `src/eve.rs` | what she does when something happens |
+| `src/memory.rs` | what she keeps for a person |
+| `src/mind.rs` | what she asks a model, and what she makes of the answer |
+| `src/clock.rs` | local time and routines |
+| `src/page.rs` | her page |
+| `src/eef.rs` | her line to eefn |
+
+`cargo test` runs the tests. `build.sh` does the same with llvm-mingw instead of
+Visual Studio's tools.

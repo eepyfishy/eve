@@ -2,7 +2,7 @@
 
 **An agentic assistant designed to work across devices, powered by [eef](https://github.com/eepyfishy/eef).**
 
-> **Status:** Design stage. This repository contains documentation, with no eve application, installer, or verified demo yet. Features below describe the intended assistant.
+> **Status:** Early. A first eve is here as a [module for eef](docs/module.md): one ongoing conversation per person, memories you can see and remove, and routines that start only after your yes. It has been tried with a language model on one computer, but not yet inside an installed eef. There is no release or installer. The rest of this page describes the intended assistant.
 
 ## What is eve?
 
@@ -49,6 +49,7 @@ This is the target experience; availability of each step depends on the current 
 
 | Document | Contents |
 | --- | --- |
+| [The module](docs/module.md) | The first eve that runs: what it does and how the code is laid out |
 | [Vision](docs/vision.md) | Origin, purpose, product goals |
 | [Architecture](docs/architecture.md) | Role boundaries, adaptive distributed intelligence, model-independent state and open decisions |
 | [Capabilities and status](docs/capabilities.md) | Public-facing functionality and evidence rules |
@@ -64,7 +65,7 @@ This is the target experience; availability of each step depends on the current 
 
 ## Availability
 
-There are no eve setup commands yet. For eef and eefn setup, use the [eef user guide](https://github.com/eepyfishy/eef/blob/main/docs/USER_GUIDE.md). Installing eef or eefn does not install eve.
+There is no released eve yet. The code in `src/` builds with Rust on Windows (`cargo test`, `cargo build --release`) and needs a test version of eef 0.5; see [the module page](docs/module.md). For eef and eefn setup, use the [eef user guide](https://github.com/eepyfishy/eef/blob/main/docs/USER_GUIDE.md). Installing eef or eefn does not install eve.
 
 ## License
 

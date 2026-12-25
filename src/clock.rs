@@ -1,0 +1,335 @@
+//! Local time on this PC, and when a routine comes next.
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const MINUTE: i64 = 60_000;
+pub const DAY: i64 = 24 * 60 * MINUTE;
+pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Days since 1 January 1970, by the usual calendar.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+fn date(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days.rem_euclid(146_097);
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (year + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// A place's clock: how local time and the world's time belong together.
+pub trait Zone {
+    /// Local time as if it were the world's time.
+    fn local(&self, utc_ms: i64) -> i64;
+    fn utc(&self, local_ms: i64) -> i64;
+}
+
+/// The clock of this PC, with its summer time.
+pub struct Here;
+
+#[cfg(windows)]
+mod windows {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct SystemTime {
+        pub year: u16,
+        pub month: u16,
+        pub weekday: u16,
+        pub day: u16,
+        pub hour: u16,
+        pub minute: u16,
+        pub second: u16,
+        pub ms: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn SystemTimeToTzSpecificLocalTime(
+            zone: *const u8,
+            from: *const SystemTime,
+            to: *mut SystemTime,
+        ) -> i32;
+        pub fn TzSpecificLocalTimeToSystemTime(
+            zone: *const u8,
+            from: *const SystemTime,
+            to: *mut SystemTime,
+        ) -> i32;
+    }
+    pub fn split(ms: i64) -> SystemTime {
+        let (year, month, day) = super::date(ms.div_euclid(super::DAY));
+        let rest = ms.rem_euclid(super::DAY);
+        SystemTime {
+            year: year as u16,
+            month: month as u16,
+            weekday: 0,
+            day: day as u16,
+            hour: (rest / 3_600_000) as u16,
+            minute: (rest / 60_000 % 60) as u16,
+            second: (rest / 1000 % 60) as u16,
+            ms: (rest % 1000) as u16,
+        }
+    }
+    pub fn join(t: SystemTime) -> i64 {
+        super::days(t.year.into(), t.month.into(), t.day.into()) * super::DAY
+            + i64::from(t.hour) * 3_600_000
+            + i64::from(t.minute) * 60_000
+            + i64::from(t.second) * 1000
+            + i64::from(t.ms)
+    }
+}
+
+impl Zone for Here {
+    #[cfg(windows)]
+    fn local(&self, utc_ms: i64) -> i64 {
+        let from = windows::split(utc_ms);
+        let mut to = windows::SystemTime::default();
+        // SAFETY: both point to plain data of the right shape; null means
+        // the zone this PC is set to.
+        let done =
+            unsafe { windows::SystemTimeToTzSpecificLocalTime(std::ptr::null(), &from, &mut to) };
+        if done == 0 { utc_ms } else { windows::join(to) }
+    }
+    #[cfg(windows)]
+    fn utc(&self, local_ms: i64) -> i64 {
+        let from = windows::split(local_ms);
+        let mut to = windows::SystemTime::default();
+        // SAFETY: as above.
+        let done =
+            unsafe { windows::TzSpecificLocalTimeToSystemTime(std::ptr::null(), &from, &mut to) };
+        if done == 0 {
+            local_ms
+        } else {
+            windows::join(to)
+        }
+    }
+    // Other systems come later; until then they use the world's time.
+    #[cfg(not(windows))]
+    fn local(&self, utc_ms: i64) -> i64 {
+        utc_ms
+    }
+    #[cfg(not(windows))]
+    fn utc(&self, local_ms: i64) -> i64 {
+        local_ms
+    }
+}
+
+fn weekday(local_ms: i64) -> usize {
+    (local_ms.div_euclid(DAY) + 3).rem_euclid(7) as usize
+}
+
+fn minutes(at: &str) -> Option<i64> {
+    let (hour, minute) = at.split_once(':')?;
+    let (hour, minute): (i64, i64) = (hour.parse().ok()?, minute.parse().ok()?);
+    ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(hour * 60 + minute)
+}
+
+/// "Friday 2026-12-25 19:00".
+pub fn words(zone: &dyn Zone, utc_ms: i64) -> String {
+    let local = zone.local(utc_ms);
+    let (year, month, day) = date(local.div_euclid(DAY));
+    let minute = local.rem_euclid(DAY) / MINUTE;
+    format!(
+        "{} {year}-{month:02}-{day:02} {:02}:{:02}",
+        NAMES[weekday(local)],
+        minute / 60,
+        minute % 60
+    )
+}
+
+/// When something happens: on some weekdays at a time, or once on a date.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct When {
+    /// "19:00".
+    pub at: String,
+    /// "mon" to "sun"; empty when it is only once.
+    #[serde(default)]
+    pub days: Vec<String>,
+    /// "2026-12-31", for something that is only once.
+    #[serde(default)]
+    pub date: String,
+}
+
+impl When {
+    /// Once, some minutes from now.
+    pub fn after(zone: &dyn Zone, now: i64, minutes: i64) -> Self {
+        // Rounded up, so that it is never too early.
+        let local = zone.local(now + minutes.min(366 * 24 * 60) * MINUTE + MINUTE - 1);
+        let (year, month, day) = date(local.div_euclid(DAY));
+        let minute = local.rem_euclid(DAY) / MINUTE;
+        Self {
+            at: format!("{:02}:{:02}", minute / 60, minute % 60),
+            days: Vec::new(),
+            date: format!("{year}-{month:02}-{day:02}"),
+        }
+    }
+
+    pub fn repeats(&self) -> bool {
+        !self.days.is_empty()
+    }
+
+    /// The next moment after `now`; none when there is no such moment.
+    pub fn next(&self, zone: &dyn Zone, now: i64) -> Option<i64> {
+        let minute = minutes(&self.at)?;
+        let today = zone.local(now).div_euclid(DAY);
+        let moment = |day: i64| zone.utc(day * DAY + minute * MINUTE);
+        if self.repeats() {
+            if !self.days.iter().all(|day| DAYS.contains(&day.as_str())) {
+                return None;
+            }
+            return (today..=today + 8)
+                .filter(|day| self.days.iter().any(|d| d == DAYS[weekday(day * DAY)]))
+                .map(moment)
+                .find(|at| *at > now);
+        }
+        if self.date.is_empty() {
+            // Once, with only a time: the next time the clock says so.
+            return (today..=today + 1).map(moment).find(|at| *at > now);
+        }
+        let mut parts = self
+            .date
+            .splitn(3, '-')
+            .map(|part| part.parse::<i64>().ok());
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        let on = days(year, month, day);
+        // A day that is not in the calendar, such as 30 February, is another.
+        (date(on) == (year, month, day))
+            .then(|| moment(on))
+            .filter(|at| *at > now)
+    }
+
+    pub fn words(&self) -> String {
+        let at = &self.at;
+        if DAYS.iter().all(|day| self.days.iter().any(|d| d == day)) {
+            format!("Every day at {at}")
+        } else if self.repeats() {
+            let names = DAYS.iter().zip(NAMES);
+            let on = names.filter(|(day, _)| self.days.iter().any(|d| d == *day));
+            let on = on.map(|(_, name)| name).collect::<Vec<_>>().join(", ");
+            format!("{on} at {at}")
+        } else if self.date.is_empty() {
+            format!("Once at {at}")
+        } else {
+            format!("Once on {} at {at}", self.date)
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Seven hours ahead of the world's time.
+    pub struct Ahead;
+    impl Zone for Ahead {
+        fn local(&self, utc: i64) -> i64 {
+            utc + 7 * 3_600_000
+        }
+        fn utc(&self, local: i64) -> i64 {
+            local - 7 * 3_600_000
+        }
+    }
+    /// Friday 25 December 2026, 11:20 there.
+    pub const FRIDAY: i64 = 1_798_172_400_000;
+
+    fn when(at: &str, days: &[&str], date: &str) -> When {
+        When {
+            at: at.into(),
+            days: days.iter().map(|day| day.to_string()).collect(),
+            date: date.into(),
+        }
+    }
+
+    #[test]
+    fn a_routine_comes_at_its_next_time() {
+        assert_eq!(words(&Ahead, FRIDAY), "Friday 2026-12-25 11:20");
+        let next = |w: When| w.next(&Ahead, FRIDAY).map(|at| words(&Ahead, at));
+        assert_eq!(
+            next(when("19:00", &["sun"], "")).unwrap(),
+            "Sunday 2026-12-27 19:00"
+        );
+        assert_eq!(
+            next(when("19:00", &["fri"], "")).unwrap(),
+            "Friday 2026-12-25 19:00"
+        );
+        assert_eq!(
+            next(when("11:20", &["fri"], "")).unwrap(),
+            "Friday 2027-01-01 11:20"
+        );
+        assert_eq!(
+            next(when("07:00", &DAYS, "")).unwrap(),
+            "Saturday 2026-12-26 07:00"
+        );
+        assert_eq!(
+            next(when("7:05", &[], "")).unwrap(),
+            "Saturday 2026-12-26 07:05"
+        );
+        assert_eq!(
+            next(when("09:00", &[], "2028-02-29")).unwrap(),
+            "Tuesday 2028-02-29 09:00"
+        );
+        for wrong in [
+            when("25:00", &["sun"], ""),
+            when("noon", &[], ""),
+            when("09:00", &["sunday"], ""),
+            when("09:00", &[], "2027-02-29"),
+            when("09:00", &[], "2026-12-24"),
+        ] {
+            assert_eq!(next(wrong), None);
+        }
+    }
+
+    #[test]
+    fn the_calendar_goes_there_and_back() {
+        for day in (-200_000..200_000).step_by(37) {
+            let (y, m, d) = date(day);
+            assert_eq!(days(y, m, d), day);
+        }
+        let now = now_ms();
+        assert_eq!(Here.utc(Here.local(now)), now);
+        assert!((Here.local(now) - now).abs() <= 14 * 3_600_000);
+    }
+
+    #[test]
+    fn in_some_minutes_is_never_too_early() {
+        let when = When::after(&Ahead, FRIDAY + 1, 20);
+        assert_eq!(
+            (when.at.as_str(), when.date.as_str()),
+            ("11:41", "2026-12-25")
+        );
+        assert_eq!(When::after(&Ahead, FRIDAY, 20).at, "11:40");
+        assert_eq!(When::after(&Ahead, FRIDAY, 13 * 60).date, "2026-12-26");
+    }
+
+    #[test]
+    fn a_routine_in_words() {
+        assert_eq!(when("07:00", &DAYS, "").words(), "Every day at 07:00");
+        assert_eq!(
+            when("07:00", &["wed", "mon"], "").words(),
+            "Monday, Wednesday at 07:00"
+        );
+    }
+}
