@@ -57,7 +57,7 @@ impl Do {
             Do::ListFolder | Do::ReadFile | Do::WriteFile | Do::OpenApp
         )
     }
-    fn on_files(self) -> bool {
+    pub fn on_files(self) -> bool {
         matches!(self, Do::ListFolder | Do::ReadFile | Do::WriteFile)
     }
     fn needs_text(self) -> bool {

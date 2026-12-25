@@ -34,6 +34,8 @@ pub enum Asks {
 pub struct Thought {
     pub asks: Vec<Asks>,
     pub forget: Vec<String>,
+    /// What they say she is or looks like.
+    pub myself: Vec<String>,
     pub remember: Vec<String>,
     /// What she knows that is not true any more.
     #[serde(default)]
@@ -133,6 +135,49 @@ fn newest(memory: &Memory) -> &str {
     last.map_or("", |said| said.is.text.as_str())
 }
 
+fn asked(words: &str) -> bool {
+    words.contains(['?', '\u{ff1f}', '\u{61f}'])
+}
+
+/// Whether the file or folder was spoken of at all. A small model that is
+/// told of "my notes" makes up where they are.
+fn spoken(path: &str, memory: &Memory) -> bool {
+    let name = path.trim().trim_end_matches(['/', '\\']);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let name = name.to_lowercase();
+    let said = memory.thread.iter().map(|said| &said.is.text);
+    let mut said = said.chain(memory.facts.iter().map(|fact| &fact.is.text));
+    !name.is_empty() && said.any(|text| text.to_lowercase().contains(&name))
+}
+
+/// What the examples below say about someone. Small models copy it.
+const EXAMPLES: [&str; 3] = [
+    "Lives in Oslo",
+    "Hates mornings",
+    "favourite colour is green",
+];
+
+/// Whether this comes from an example and not from what the person wrote.
+fn copied(fact: &str, words: &str) -> bool {
+    let fact = fact.trim_start_matches(HERS).to_lowercase();
+    // What she answers when she knows nothing is not something to know.
+    if fact.contains("name so far") {
+        return true;
+    }
+    let of = EXAMPLES
+        .iter()
+        .find(|text| fact.contains(&text.to_lowercase()));
+    let last = of.and_then(|text| text.split(' ').next_back());
+    last.is_some_and(|word| !words.to_lowercase().contains(&word.to_lowercase()))
+}
+
+/// Whether it only says what the question to the model says about her.
+fn known(hers: &str, words: &str) -> bool {
+    let (hers, words) = (hers.to_lowercase(), words.to_lowercase());
+    let new = |word: &str| hers.contains(word) && !words.contains(word);
+    hers.contains(['\\', '/']) || ["program", "assistant", "computer"].into_iter().any(new)
+}
+
 impl Thought {
     fn wants(&self, what: Asks) -> bool {
         self.asks.is_empty() || self.asks.contains(&what)
@@ -142,17 +187,27 @@ impl Thought {
     /// and still call it talk; only in answer to a question that is a copy or
     /// a guess.
     fn tells(&self, memory: &Memory) -> bool {
-        self.wants(Asks::Remember)
-            || self.asks == [Asks::Talk] && !newest(memory).contains(['?', '\u{ff1f}', '\u{61f}'])
+        self.wants(Asks::Remember) || self.asks == [Asks::Talk] && !asked(newest(memory))
     }
 
-    /// What is worth keeping about them.
-    pub fn facts(&self, memory: &Memory) -> &[String] {
+    /// What is worth keeping about them, and about her when they say who she
+    /// is. Whose it is stands in the fact, or she takes it for theirs later.
+    pub fn facts(&self, memory: &Memory) -> Vec<String> {
+        let words = newest(memory);
+        let mut facts = Vec::new();
         if self.tells(memory) {
-            &self.remember
-        } else {
-            &[]
+            facts.extend(self.remember.iter().map(|text| text.trim().to_owned()));
         }
+        // Small models call this by any name, also forgetting.
+        if self.wants(Asks::Remember) || !asked(words) && self.forget.is_empty() {
+            let hers = self.myself.iter().map(|text| text.trim());
+            facts.extend(
+                hers.filter(|t| !t.is_empty() && !known(t, words))
+                    .map(|t| format!("{HERS}{t}")),
+            );
+        }
+        facts.retain(|fact| !copied(fact, words) && !asked(fact));
+        facts
     }
 
     /// What their newest message says is not so any more.
@@ -165,16 +220,29 @@ impl Thought {
     }
 
     /// Whether the model says that it chose something to do.
-    pub fn wants_done(&self) -> bool {
-        self.asks.contains(&Asks::Do) && !self.tasks.is_empty()
+    pub fn wants_done(&self, memory: &Memory) -> bool {
+        self.asks.contains(&Asks::Do)
+            && self.tasks.iter().any(|chosen| !self.excuse(chosen, memory))
+    }
+
+    /// Small models that can't do something say so, and also put just that on
+    /// the computer as a notice. Nobody asked for that one.
+    fn excuse(&self, chosen: &Chosen, memory: &Memory) -> bool {
+        chosen.what == Do::ShowNotice
+            && self.asks.contains(&Asks::Talk)
+            && pieces(&chosen.text).is_disjoint(&pieces(newest(memory)))
     }
 
     /// What they want done on their computers, as far as it is open to her.
-    pub fn tasks(&self, can: &[Can]) -> Vec<Task> {
+    pub fn tasks(&self, can: &[Can], memory: &Memory) -> Vec<Task> {
         if !self.asks.contains(&Asks::Do) {
             return vec![];
         }
-        let tasks = self.tasks.iter().filter_map(|chosen| {
+        let tasks = self.tasks.iter().filter(|chosen| {
+            !self.excuse(chosen, memory)
+                && (!chosen.what.on_files() || spoken(&chosen.path, memory))
+        });
+        let tasks = tasks.filter_map(|chosen| {
             let on = &can[named(can, 'N', &chosen.node)?];
             Some(Task {
                 what: chosen.what,
@@ -249,6 +317,9 @@ impl Thought {
         routines.chain(facts).chain(stops).collect()
     }
 }
+
+/// Before what she keeps about herself.
+const HERS: &str = "About eve: ";
 
 /// Pieces of three letters, in any language, also one without spaces.
 fn pieces(text: &str) -> std::collections::BTreeSet<[char; 3]> {
@@ -340,9 +411,10 @@ fn names(letter: char, count: usize) -> Value {
 fn schema(memory: &Memory, can: &[Can]) -> Value {
     let text = json!({"type": "string"});
     let mut schema = json!({"type": "object", "additionalProperties": false,
-        "required": ["asks", "forget", "no_longer", "remember", "routines", "stop_routines", "to_person"],
+        "required": ["asks", "forget", "myself", "no_longer", "remember", "routines", "stop_routines", "to_person"],
         "properties": {
             "asks": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["talk", "remember", "forget", "remind_once", "remind_repeatedly", "stop_routine"]}}, "forget": names('F', chosen(memory).len()),
+            "myself": {"type": "array", "items": text, "maxItems": 3},
             "no_longer": names('F', chosen(memory).len()),
             "remember": {"type": "array", "items": text, "maxItems": 5},
             "routines": {"type": "array", "maxItems": 3, "items": {
@@ -409,7 +481,8 @@ side of it. When they are sad, ill, scared or worn out, or something went badly 
 advice they did not ask for. Be kind, calm and there.
 When they want something done or known, the whole answer with its figures or your question comes \
 first. Something you cannot do: say that you can't, and leave every list empty.
-You are an AI and know it: do not invent a body, a past or things you did. When you do not know \
+You are an AI and know it: do not claim a body, a past or things you did. Asked to imagine yourself, \
+play along and describe it; what they say you look like or are meant to be is yours. When you do not know \
 something or cannot do it, say so.
 How you sound (never repeat these, find your own words):
 \"my phone died in the middle of the map again\" - \"Of course it did, right when you needed it. Did you \
@@ -523,6 +596,8 @@ routines, or just talk. remember: it tells something lasting about them. forget.
 remind_repeatedly: every day, every week or on some weekdays. stop_routine. Fill in only the parts below that go with it.
 - forget: names from the list of what you know, such as F1, only when they \
 ask you to forget something, never for a program or a computer.
+- myself: only when they say what you are, look like or are meant to be: that, in a few words, such \
+as \"is a fox\". Never something about them.
 - no_longer: names from that same list, such as F1, that their newest message says are not true any \
 more, such as a job they left. Then asks has remember, and what is true instead goes in remember.
 - remember: short sentences about them worth keeping for years, such as who they are, what they \
@@ -540,32 +615,35 @@ they speak of that routine, never for a program or a computer.
 They still have to press Yes before a routine starts or stops or something is forgotten. Then \
 to_person asks whether it is right, and never says that it is done.
 
-Examples:
+Examples, with other people:
 They: call the plumber tomorrow at 3, don't let me forget
-You: {\"asks\":[\"remind_once\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"15:00\",\
+You: {\"asks\":[\"remind_once\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"15:00\",\
 \"in_minutes\":0,\"on_date\":\"(tomorrow's date)\",\"on_days\":[],\"say\":\"Time to call the \
 plumber.\",\"title\":\"Call the plumber\"}],\"stop_routines\":[],\"to_person\":\"Tomorrow at 15:00, \
 is that right?\"}
 They: ping me in half an hour
-You: {\"asks\":[\"remind_once\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
+You: {\"asks\":[\"remind_once\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
 \"in_minutes\":30,\"on_date\":\"\",\"on_days\":[],\"say\":\"Half an hour is over.\",\"title\":\"Half \
 an hour\"}],\"stop_routines\":[],\"to_person\":\"In 30 minutes, right?\"}
 They: water the flowers on workdays at 9, remind me please
-You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
+You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
 \"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"],\"say\":\"Time to \
 water the flowers.\",\"title\":\"Water the flowers\"}],\"stop_routines\":[],\"to_person\":\"Monday \
 to Friday at 9:00, right?\"}
 They: what do you know about me, and which routines do I have?
-You: {\"asks\":[\"talk\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
 the lists say, in your own words, without names such as F1)\"}
 They: turn the music off on the big computer
-You: {\"asks\":[\"talk\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"I can't do that yet.\"}
 They, when F2 says \"Lives in Rome\": I moved to Oslo last week
-You: {\"asks\":[\"remember\"],\"forget\":[],\"no_longer\":[\"F2\"],\"remember\":[\"Lives in Oslo\"],\"routines\":[],\
+You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[\"F2\"],\"remember\":[\"Lives in Oslo\"],\"routines\":[],\
 \"stop_routines\":[],\"to_person\":\"Oslo, that is a change. How is it so far?\"}
+They: your favourite colour is green, I decided
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[\"favourite colour is green\"],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+\"to_person\":\"Green it is. A long moss-green coat, I think.\"}
 They: I hate mornings, by the way
-You: {\"asks\":[\"remember\"],\"forget\":[],\"no_longer\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
+You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"Noted, no early plans from me.\"}";
 
 /// How their computers are, for when they ask about it.
@@ -609,11 +687,11 @@ fn doing(can: &[Can]) -> String {
          empty and to_person says that you can't do that; never do something else instead. Without do, tasks is an empty list. to_person says that you \
          asked for it, never that it is done: they hear the result by themselves.\n\
          They: put a note on the first computer that dinner is ready\n\
-         You: {{\"asks\":[\"do\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+         You: {{\"asks\":[\"do\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
          \"tasks\":[{{\"do\":\"show_notice\",\"node\":\"N1\",\"path\":\"\",\"text\":\"Dinner is ready\"}}],\
          \"to_person\":\"I asked for it.\"}}\n\
          They: restart the first computer\n\
-         You: {{\"asks\":[\"talk\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+         You: {{\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
          \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n",
         numbered('N', lines)
     )
@@ -625,6 +703,7 @@ pub fn question(
     nodes: &[(String, String, String)],
     can: &[Can],
     now: &str,
+    lives: &str,
     history: usize,
     zone: &dyn Zone,
 ) -> Value {
@@ -637,9 +716,12 @@ pub fn question(
     let system = format!(
         "You are eve, the assistant of {name}. You run all the time on their own computers and \
          have one ongoing conversation with them, which you remember. \
+         You are a program that lives {lives}, with what you remember, locked; not on a server and not \
+         in a cloud. Only when they ask where or in which folder you live, say that, with the folder. \
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
-         {HOW}\n{doing}\nWhat you know about them:\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}.\n\n{WHO}{manner}\n\n{tongue}",
+         {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}. When they \
+         mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.\n\n{WHO}{manner}\n\n{tongue}",
         tongue = tongue(memory),
         manner = manner(memory),
         limits = if can.is_empty() {
@@ -651,7 +733,13 @@ pub fn question(
         doing = doing(can),
         nodes = computers(nodes),
         name = memory.name,
-        facts = numbered('F', facts),
+        facts = if memory.facts.is_empty() {
+            "nothing yet, only their name. The examples above are about other people; asked what you \
+             know about them, say that it is only their name so far\n"
+                .into()
+        } else {
+            numbered('F', facts)
+        },
         past = past(memory, zone),
         routines = numbered('R', routines),
     );

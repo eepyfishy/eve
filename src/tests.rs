@@ -523,6 +523,75 @@ fn only_what_was_asked_for_counts() {
     let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
     assert_eq!(thought("talk").facts(&memory).len(), 1);
     assert_eq!(thought("remind_once").facts(&memory).len(), 0);
+    // What she is does not turn into what they are.
+    let hers: crate::mind::Thought = serde_json::from_value(
+        json!({"asks": ["remember"], "myself": [" is an owl ", ""], "remember": []}),
+    )
+    .unwrap();
+    assert_eq!(hers.facts(&memory), ["About eve: is an owl"]);
+    let mut echo = hers;
+    echo.myself = vec!["is an AI assistant".into(), "is in C:\\eve".into()];
+    echo.remember = vec!["Is that right?".into(), "Only your name so far.".into()];
+    assert!(echo.facts(&memory).is_empty());
+    // A path nobody named, and her own "I can't" as a notice, are no tasks.
+    let can = [crate::tasks::Can {
+        node: "a".into(),
+        name: "Desk".into(),
+        tasks: vec![crate::tasks::Do::ReadFile, crate::tasks::Do::ShowNotice],
+    }];
+    let mut done = |words: &str, asks: Value, what: &str, path: &str, text: &str| {
+        here.press("say", words);
+        let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
+        let thought: crate::mind::Thought = serde_json::from_value(json!({"asks": asks,
+            "tasks": [{"do": what, "node": "N1", "path": path, "text": text}]}))
+        .unwrap();
+        (
+            thought.tasks(&can, &memory).len(),
+            thought.wants_done(&memory),
+        )
+    };
+    let read = "read_file";
+    assert_eq!(
+        done("read my memo", json!(["do"]), read, "/x/memo_file", ""),
+        (0, true)
+    );
+    assert_eq!(
+        done(
+            r"read C:\me\Memo.txt",
+            json!(["do"]),
+            read,
+            r"C:\me\memo.txt",
+            ""
+        ),
+        (1, true)
+    );
+    let notice = "show_notice";
+    let both = json!(["talk", "do"]);
+    assert_eq!(
+        done("close it please", both.clone(), notice, "", "Not possible"),
+        (0, false)
+    );
+    assert_eq!(
+        done(
+            "hey, tell Desk dinner is ready",
+            both,
+            notice,
+            "",
+            "Dinner!"
+        ),
+        (1, true)
+    );
+    assert_eq!(
+        done("sag Essen ist fertig", json!(["do"]), notice, "", "Dinner"),
+        (1, true)
+    );
+    // An example of hers is nobody's life, unless they say the same.
+    let mut copied = thought("remember");
+    copied.remember = vec!["Hates mornings".into()];
+    assert!(copied.facts(&memory).is_empty());
+    here.press("say", "ugh, mornings");
+    let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
+    assert_eq!(copied.facts(&memory).len(), 1);
 }
 
 #[test]
@@ -672,7 +741,7 @@ fn she_asks_eef_and_tells_what_came_of_it() {
 fn eef_can_say_no_and_so_can_the_person() {
     let shared = Rc::default();
     let mut here = doing(&shared);
-    here.press("say", "read the secret");
+    here.press("say", r"read C:\secret.txt");
     here.answer(task("read_file", "N1", r"C:\secret.txt", ""));
     assert!(
         here.page()

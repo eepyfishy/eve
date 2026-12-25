@@ -432,6 +432,18 @@ impl Eve {
         self.begin(eef, memory, last.key.clone(), mind::HISTORY)
     }
 
+    /// Where she is, for when they ask: her own folder, not what is in it.
+    fn lives(&self, nodes: &[(String, String, String)]) -> String {
+        let files = self.here.parent().unwrap_or(&self.here);
+        let folder = match files.parent() {
+            Some(above) if files.ends_with("files") => above,
+            _ => files,
+        };
+        let node = nodes.iter().find(|(id, _, _)| *id == self.node);
+        let node = node.map_or("this one of them", |(_, name, _)| name.as_str());
+        format!("on {node}, in the folder {}", folder.display())
+    }
+
     fn begin(
         &mut self,
         eef: &mut dyn Eef,
@@ -448,7 +460,15 @@ impl Eve {
         } else {
             vec![]
         };
-        let question = mind::question(memory, &nodes, &can, &now, history, &*self.zone);
+        let question = mind::question(
+            memory,
+            &nodes,
+            &can,
+            &now,
+            &self.lives(&nodes),
+            history,
+            &*self.zone,
+        );
         let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
             id,
@@ -498,7 +518,8 @@ impl Eve {
             Ok(thought) => {
                 self.trouble = None;
                 // Small models like to say things twice.
-                let facts = thought.facts(&memory).iter().map(|text| text.trim());
+                let facts = thought.facts(&memory);
+                let facts = facts.iter().map(|text| text.trim());
                 for text in facts.collect::<BTreeSet<_>>() {
                     memory.learn(eef, text, &self.node)?;
                 }
@@ -524,13 +545,13 @@ impl Eve {
                         self.miss(eef, "routine", "the model gave a time that does not exist")?;
                     }
                 }
-                let tasks = thought.tasks(&thinking.can);
+                let tasks = thought.tasks(&thinking.can, &memory);
                 let mut say = thought.to_person.clone();
                 if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.
                     let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
-                    if thought.wants_done() && !asks {
+                    if thought.wants_done(&memory) && !asks {
                         self.miss(eef, "task", "the model chose something that is not open")?;
                         say = "I did nothing. Either that is turned off for me there, or I got \
                                it wrong. Which computer, and what exactly?"

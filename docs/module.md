@@ -56,3 +56,6 @@ Every fact keeps when and on which node you told it. When you say that something
 is not deleted: it moves to **How it was before**, so she can still talk about it. If she got that wrong,
 press **Still true**. **Forget** removes a fact for good. Older facts come along when you talk about
 something they fit, so she does not have to read everything each time.
+
+What you say about her, such as "your concept is an owl", she keeps too, marked **About eve**, so it is
+never mixed up with you. Asked where she lives, she names the node and the folder.
