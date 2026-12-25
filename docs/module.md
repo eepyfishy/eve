@@ -41,3 +41,11 @@ Needs eef 0.5.0-alpha.19 or newer.
 
 `cargo test` runs the tests. `build.sh` does the same with llvm-mingw instead of
 Visual Studio's tools.
+
+## How she is with you
+
+With everyone, eve starts like someone you met online not long ago: friendly, honest, with opinions of
+her own when you ask, and in correct grammar. Anything beyond that comes from you. Under **How I am with
+you** on her page you say in your own words how she should be, such as "tease me more" or "keep it
+short", and you can take it back there. It is kept with what she knows about you, counts for you alone,
+and changes only how she talks: not what is true, and not what she may do.

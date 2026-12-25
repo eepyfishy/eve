@@ -260,11 +260,22 @@ pub fn end(tasks: &[Task], state: &str, parts: &Value) -> (String, Option<String
             Some(part) if part["state"] == "succeeded" => task.came(&part["data"]),
             Some(part) if part["error"].is_string() => {
                 let why = part["error"].as_str().unwrap_or_default();
-                let why = short(&why.replace('_', " "), 200);
-                (
-                    format!("{}: that did not work ({why}).", task.title()),
-                    None,
-                )
+                let words = match why {
+                    "private_folder_nothing_done" => {
+                        format!(
+                            "{}: that folder is private, so I left it alone.",
+                            task.title()
+                        )
+                    }
+                    "execution_failed_effects_unknown" => {
+                        format!("{}: I tried, but it did not work there.", task.title())
+                    }
+                    _ => {
+                        let why = short(&why.replace('_', " "), 200);
+                        format!("{}: that did not work ({why}).", task.title())
+                    }
+                };
+                (words, None)
             }
             _ => (format!("{}: that was not done.", task.title()), None),
         };

@@ -191,6 +191,15 @@ pub fn person(
         });
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
+    blocks.push(json!({"type": "heading", "text": "How I am with you"}));
+    if let Some(manner) = &memory.manner {
+        blocks.push(
+            json!({"type": "list", "items": [{"id": "manner", "title": manner,
+            "buttons": [button("manner", "Take it back", "", "remove")]}]}),
+        );
+    }
+    blocks.push(json!({"type": "ask", "name": "manner",
+        "label": "In your own words, such as: tease me more, or keep it short", "button": "Be like that"}));
     blocks.push(json!({"type": "heading", "text": "What I'm doing"}));
     let doing = match (thinking, next) {
         (true, _) => "Thinking about what you wrote.".into(),

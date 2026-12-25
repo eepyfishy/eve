@@ -699,6 +699,28 @@ fn eef_can_say_no_and_so_can_the_person() {
 }
 
 #[test]
+fn how_she_is_with_someone_is_theirs_alone() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let hi = json!({"asks": ["talk"], "forget": [], "remember": [], "routines": [],
+        "stop_routines": [], "tasks": [], "to_person": "Hi."});
+    here.press("say", "hello");
+    let asked =
+        |here: &Place| here.node.asked.last().unwrap().1["messages"][0]["content"].to_string();
+    assert!(!asked(&here).contains("told you how to be"));
+    here.answer(hi.clone());
+    here.press("manner", "short lines, and call me captain");
+    assert!(here.page().contains("call me captain"));
+    here.press("say", "hello again");
+    assert!(asked(&here).contains("call me captain"));
+    here.answer(hi.clone());
+    here.press("manner", "");
+    assert!(!here.page().contains("call me captain"));
+    here.press("say", "and now?");
+    assert!(!asked(&here).contains("call me captain"));
+}
+
+#[test]
 fn several_things_are_one_job_and_each_has_its_end() {
     let shared = Rc::default();
     let mut here = doing(&shared);

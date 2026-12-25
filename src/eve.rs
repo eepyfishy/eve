@@ -15,6 +15,8 @@ use std::path::PathBuf;
 const FRESH: i64 = 60 * MINUTE;
 /// Another node's news is worth a notice only for this long.
 const NEWS: i64 = 15 * MINUTE;
+/// Letters of what a person says about how she should be with them.
+const MANNER: usize = 600;
 
 pub struct Thinking {
     id: u64,
@@ -168,6 +170,11 @@ impl Eve {
                     }
                     memory.forget(eef, &wish.note)?;
                 }
+            }
+            ("manner", Some(person)) => {
+                let manner = value.chars().take(MANNER).collect::<String>();
+                let memory = Memory::load(eef, &person)?;
+                memory.set(eef, "manner", json!(manner))?;
             }
             ("forget-fact", Some(person)) => {
                 let memory = Memory::load(eef, &person)?;
