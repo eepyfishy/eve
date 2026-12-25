@@ -633,6 +633,9 @@ to Friday at 9:00, right?\"}
 They: what do you know about me, and which routines do I have?
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
 the lists say, in your own words, without names such as F1)\"}
+They, when the list holds nothing about them: what do you know about me
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+\"to_person\":\"Only your name so far. Tell me something.\"}
 They: turn the music off on the big computer
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"I can't do that yet.\"}
@@ -733,10 +736,22 @@ pub fn question(
         doing = doing(can),
         nodes = computers(nodes),
         name = memory.name,
-        facts = if memory.facts.is_empty() {
-            "nothing yet, only their name. The examples above are about other people; asked what you \
-             know about them, say that it is only their name so far\n"
-                .into()
+        facts = if memory
+            .facts
+            .iter()
+            .all(|fact| fact.is.text.starts_with(HERS))
+        {
+            let hers = if memory.facts.is_empty() {
+                String::new()
+            } else {
+                numbered('F', facts)
+            };
+            format!(
+                "{hers}About {name} themselves you know nothing yet, only the name. The examples \
+                 above are about other people. Asked what you know about {name}, say that it is \
+                 only the name so far.\n",
+                name = memory.name
+            )
         } else {
             numbered('F', facts)
         },
