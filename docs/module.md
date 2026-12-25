@@ -12,10 +12,13 @@ model is loaded for that.
 - **Models are parts, not eve.** She asks eef for an answer, never for a model by
   name. Another one can take its place without her losing anything.
 - **Several nodes:** on a node without a model, another of your nodes answers.
+- **Watches your nodes**, if you let her: a nearly full drive, memory that stays
+  full, a graphics card that stays hot, a node that went offline. She says each
+  once, you can turn each off, and no model runs for it.
 - **Honest:** what did not work is listed on her page, without anything you said.
 
 She has no network and no files but her own folder. Models and notices work only
-after `eefn modules permit eepyfishy.eve models` (and `notices`) on that node.
+after `eefn modules permit eepyfishy.eve models` (and `notices`, `status`) on that node.
 
 Needs eef 0.5 with the module link (docs/MODULE-LINK.md there).
 
@@ -25,6 +28,7 @@ Needs eef 0.5 with the module link (docs/MODULE-LINK.md there).
 | `src/memory.rs` | what she keeps for a person |
 | `src/mind.rs` | what she asks a model, and what she makes of the answer |
 | `src/clock.rs` | local time and routines |
+| `src/watch.rs` | how the nodes are, and what is worth a warning |
 | `src/page.rs` | her page |
 | `src/eef.rs` | her line to eefn |
 

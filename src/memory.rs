@@ -5,6 +5,7 @@ use crate::clock::When;
 use crate::eef::Eef;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const VERSION: u32 = 1;
 const THREAD: u32 = 200;
@@ -134,6 +135,12 @@ impl Memory {
     pub fn set(&self, eef: &mut dyn Eef, name: &str, data: Value) -> Result<(), String> {
         let ask = json!({"person": self.person, "name": name, "data": data});
         eef.call("store.set", ask).map(drop)
+    }
+
+    /// A list of words under a name.
+    pub fn listed(&self, eef: &mut dyn Eef, name: &str) -> Result<BTreeSet<String>, String> {
+        let answer = eef.call("store.get", json!({"person": self.person, "name": name}))?;
+        Ok(serde_json::from_value(answer["data"].clone()).unwrap_or_default())
     }
 
     pub fn forget(&self, eef: &mut dyn Eef, note: &Value) -> Result<(), String> {

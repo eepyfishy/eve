@@ -236,11 +236,11 @@ They: ping me in half an hour
 You: {\"asks\":[\"remind_once\"],\"forget\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
 \"in_minutes\":30,\"on_date\":\"\",\"on_days\":[],\"say\":\"Half an hour is over.\",\"title\":\"Half \
 an hour\"}],\"stop_routines\":[],\"to_person\":\"In 30 minutes, right?\"}
-They: jeden Werktag um 9 Blumen giessen, erinnere mich
+They: water the flowers on workdays at 9, remind me please
 You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
-\"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"],\"say\":\"Zeit, die \
-Blumen zu giessen.\",\"title\":\"Blumen giessen\"}],\"stop_routines\":[],\"to_person\":\"Montag \
-bis Freitag um 9:00, richtig?\"}
+\"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"],\"say\":\"Time to \
+water the flowers.\",\"title\":\"Water the flowers\"}],\"stop_routines\":[],\"to_person\":\"Monday \
+to Friday at 9:00, right?\"}
 They: what do you know about me, and which routines do I have?
 You: {\"asks\":[\"talk\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
 the lists say, in your own words, without names such as F1)\"}
@@ -248,8 +248,28 @@ They: I hate mornings, by the way
 You: {\"asks\":[\"remember\"],\"forget\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"Noted, no early plans from me.\"}";
 
+/// How their computers are, for when they ask about it.
+fn computers(nodes: &[(String, String, String)]) -> String {
+    if nodes.is_empty() {
+        return String::new();
+    }
+    // As many as a small model can still read.
+    let lines = nodes.iter().take(20);
+    let lines = lines.map(|(_, name, how)| format!("- {name}: {how}\n"));
+    format!(
+        "Their computers right now, which you can see (when they ask how one is doing, answer \
+         that first, then the figures that matter; memory is not drive space):\n{}\n",
+        lines.collect::<String>()
+    )
+}
+
 /// The question to a model about the newest thing the person wrote.
-pub fn question(memory: &Memory, now: &str, history: usize) -> Value {
+pub fn question(
+    memory: &Memory,
+    nodes: &[(String, String, String)],
+    now: &str,
+    history: usize,
+) -> Value {
     let facts = recent(&memory.facts)
         .iter()
         .map(|fact| fact.is.text.clone());
@@ -264,7 +284,8 @@ pub fn question(memory: &Memory, now: &str, history: usize) -> Value {
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. You cannot do anything else yet: not search the web, open programs, read files or \
          change devices. Never say that you did.\n\n\
-         {HOW}\n\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\nIt is now {now}.",
+         {HOW}\n\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.",
+        nodes = computers(nodes),
         name = memory.name,
         facts = numbered('F', facts),
         routines = numbered('R', routines),

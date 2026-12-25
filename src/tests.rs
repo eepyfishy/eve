@@ -487,3 +487,73 @@ fn only_what_was_asked_for_counts() {
     assert_eq!((days("remind_once"), days("remind_repeatedly")), (0, 1));
     assert_eq!(thought("remember").facts().len(), 1);
 }
+
+#[test]
+fn she_warns_once_about_the_nodes_and_not_when_told_to_be_quiet() {
+    NOW.set(FRIDAY);
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", &["models", "notices", "status"], &shared);
+    here.press("call-me", "Mika");
+    let gb = |n: f64| (n * (1u64 << 30) as f64) as u64;
+    let status = |free: f64, used: f64, on: bool, turn: bool| {
+        json!({"event": "status", "turn": turn, "nodes": [
+            {"node": "a", "name": "Desk", "connected": true, "cpu": 0.081,
+                "ram_total_bytes": gb(32.0), "ram_used_bytes": gb(used),
+                "disks": [{"name": "C:", "total_bytes": gb(378.0), "free_bytes": gb(free)}],
+                "gpus": [{"name": "Card", "temp_c": 60.0, "util_percent": 3.0,
+                    "vram_used_mb": 1024, "vram_total_mb": 6144}]},
+            {"node": "b", "name": "Shelf", "connected": on}]})
+    };
+    // Another node takes the turn: she only knows.
+    here.hear(status(7.8, 16.0, true, false));
+    assert!(here.node.notices.is_empty());
+    assert!(
+        here.page()
+            .contains("online, CPU 8%, memory 50% used (16.0 of 32 GB free), graphics card 3%")
+    );
+    assert!(here.page().contains("drive C: 7.8 of 378 GB free"));
+
+    let full = "C: on Desk is nearly full: 7.8 GB free.";
+    let minutes = |here: &mut Place, count: i64, line: &Value| {
+        for _ in 0..count {
+            here.hear(line.clone());
+            NOW.set(NOW.get() + MINUTE);
+        }
+    };
+    minutes(&mut here, 3, &status(7.8, 16.0, true, true));
+    assert_eq!(here.node.notices, [full]);
+    // A little more room is not enough to warn again; much more is.
+    minutes(&mut here, 1, &status(12.0, 16.0, true, true));
+    minutes(&mut here, 1, &status(7.8, 16.0, true, true));
+    here.again();
+    minutes(&mut here, 1, &status(7.8, 16.0, true, true));
+    assert_eq!(here.node.notices.len(), 1);
+    minutes(&mut here, 1, &status(60.0, 16.0, true, true));
+    minutes(&mut here, 1, &status(7.8, 16.0, true, true));
+    assert_eq!(here.node.notices.len(), 2);
+
+    // Only what lasts counts.
+    minutes(&mut here, 9, &status(60.0, 31.0, true, true));
+    minutes(&mut here, 1, &status(60.0, 16.0, true, true));
+    minutes(&mut here, 4, &status(60.0, 31.0, false, true));
+    assert_eq!(here.node.notices.len(), 2);
+    minutes(&mut here, 4, &status(60.0, 31.0, false, true));
+    assert_eq!(here.node.notices[2..], ["Shelf went offline."]);
+    here.press("quiet", "memory");
+    minutes(&mut here, 9, &status(60.0, 31.0, true, true));
+    assert_eq!(here.node.notices.len(), 3);
+    here.press("warn", "memory");
+    minutes(&mut here, 2, &status(60.0, 31.0, true, true));
+    assert!(here.node.notices[3].contains("Memory on Desk"));
+    here.check();
+
+    // She can say it when asked, and forgets it when it is taken back.
+    here.press("say", "how is my desk doing?");
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(question.contains("- Desk: online, CPU 8%"));
+    here.answer(reply("Fine."));
+    here.node.uses.retain(|what| *what != "status");
+    here.press("say", "and now?");
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(!question.contains("CPU 8%") && !here.page().contains("CPU 8%"));
+}

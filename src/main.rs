@@ -9,6 +9,7 @@ mod mind;
 mod page;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 fn main() {
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);

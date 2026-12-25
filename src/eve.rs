@@ -4,6 +4,7 @@
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Wish};
+use crate::watch::{KINDS, Watch};
 use crate::{mind, page};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -36,6 +37,9 @@ pub struct Eve {
     pub new_name: bool,
     /// Entries this node has already seen, so each is told once.
     told: BTreeSet<String>,
+    watch: Watch,
+    /// The page as eefn has it.
+    shown: Value,
     zone: Box<dyn Zone>,
     clock: fn() -> i64,
 }
@@ -52,6 +56,8 @@ impl Eve {
             sure: false,
             new_name: false,
             told: BTreeSet::new(),
+            watch: Watch::default(),
+            shown: Value::Null,
             zone,
             clock,
         }
@@ -83,6 +89,9 @@ impl Eve {
         let about = eef.call("about", json!({}))?;
         self.node = about["node"].as_str().unwrap_or_default().into();
         self.uses = serde_json::from_value(about["uses"].clone()).unwrap_or_default();
+        if !self.uses.contains("status") {
+            self.watch.forget();
+        }
         Ok(())
     }
 
@@ -107,6 +116,7 @@ impl Eve {
             }
             Some("time") => self.moment(eef, line)?,
             Some("store") => self.news(eef, line)?,
+            Some("status") => self.status(eef, line)?,
             Some(_) => return Ok(()),
             None => self.thought(eef, line)?,
         }
@@ -163,6 +173,16 @@ impl Eve {
                 if let Some(routine) = memory.routines.iter().find(|r| r.key == value) {
                     self.stop(eef, &memory, &routine.key, &routine.note)?;
                 }
+            }
+            ("quiet" | "warn", Some(person)) if KINDS.iter().any(|(kind, _)| *kind == value) => {
+                let memory = Memory::load(eef, &person)?;
+                let mut quiet = memory.listed(eef, "quiet")?;
+                if name == "quiet" {
+                    quiet.insert(value.into());
+                } else {
+                    quiet.remove(value);
+                }
+                memory.set(eef, "quiet", json!(quiet))?;
             }
             ("forget-me", Some(_)) => self.sure = true,
             ("keep-me", _) => self.sure = false,
@@ -250,6 +270,34 @@ impl Eve {
         self.tell(eef, person, &say)
     }
 
+    /// How the nodes are, once a minute. One node warns, everyone who did not
+    /// turn that kind off, and each thing once until it is over.
+    fn status(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        self.watch.hear(&line["nodes"], (self.clock)());
+        if line["turn"] != true {
+            return Ok(());
+        }
+        for person in self.people(eef)? {
+            let memory = Memory::load(eef, &person)?;
+            let mut warned = memory.listed(eef, "warned")?;
+            let quiet = memory.listed(eef, "quiet")?;
+            let (mut new, over) = self.watch.news(&warned);
+            new.retain(|warning| !quiet.contains(warning.kind));
+            if new.is_empty() && over.is_empty() {
+                continue;
+            }
+            warned.retain(|key| !over.contains(key));
+            warned.extend(new.iter().map(|warning| warning.key.clone()));
+            memory.set(eef, "warned", json!(warned))?;
+            for warning in new {
+                let key = memory.say(eef, By::Eve, &warning.say, &self.node, true)?;
+                self.told.insert(key);
+                self.tell(eef, &person, &warning.say)?;
+            }
+        }
+        Ok(())
+    }
+
     /// A notice, when this is where the person is. One that cannot be shown
     /// is still in the thread.
     fn tell(&mut self, eef: &mut dyn Eef, person: &str, say: &str) -> Result<(), String> {
@@ -320,7 +368,8 @@ impl Eve {
         history: usize,
     ) -> Result<(), String> {
         let now = clock::words(&*self.zone, (self.clock)());
-        let id = eef.begin("model.run", mind::question(memory, &now, history))?;
+        let nodes = self.watch.words((self.clock)());
+        let id = eef.begin("model.run", mind::question(memory, &nodes, &now, history))?;
         self.thinking = Some(Thinking {
             id,
             person: memory.person.clone(),
@@ -432,7 +481,9 @@ impl Eve {
                     ))
                 });
                 let next = next.min().map(|(_, words)| words);
-                page::person(self, &memory, next, &misses)
+                let quiet = memory.listed(eef, "quiet")?;
+                let nodes = self.watch.words((self.clock)());
+                page::person(self, &memory, next, &misses, &nodes, &quiet)
             }
             None => {
                 let mut names = Vec::new();
@@ -443,7 +494,12 @@ impl Eve {
                 page::who(&names, self.new_name)
             }
         };
-        eef.call("page.show", view).map(drop)
+        // Unchanged, nobody has to draw it again.
+        if self.shown != view {
+            eef.call("page.show", view.clone())?;
+            self.shown = view;
+        }
+        Ok(())
     }
 
     pub fn thinks_of(&self, person: &str) -> bool {

@@ -1,7 +1,9 @@
 //! eve's page, described in blocks that any dashboard of eef can draw.
 use crate::eve::Eve;
 use crate::memory::{By, Memory, Wish};
+use crate::watch::KINDS;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// About how much of the thread the page holds, in bytes.
 const THREAD: usize = 120_000;
@@ -52,7 +54,14 @@ fn wish(wish: &Wish) -> (String, String) {
     }
 }
 
-pub fn person(eve: &Eve, memory: &Memory, next: Option<String>, misses: &Value) -> Value {
+pub fn person(
+    eve: &Eve,
+    memory: &Memory,
+    next: Option<String>,
+    misses: &Value,
+    nodes: &[(String, String, String)],
+    quiet: &BTreeSet<String>,
+) -> Value {
     let mut left = THREAD;
     let mut entries = memory
         .thread
@@ -105,6 +114,10 @@ pub fn person(eve: &Eve, memory: &Memory, next: Option<String>, misses: &Value) 
             "notices",
             "I can't show notices on this node yet. To let me, run this here:",
         ),
+        (
+            "status",
+            "I can't see how your nodes are yet. To let me, run this here:",
+        ),
     ] {
         if !eve.uses.contains(what) {
             let text = format!("{how} eefn modules permit eepyfishy.eve {what}");
@@ -120,6 +133,29 @@ pub fn person(eve: &Eve, memory: &Memory, next: Option<String>, misses: &Value) 
             json!({"id": routine.key, "title": routine.is.title, "text": routine.is.when.words(),
                 "buttons": [button("stop-routine", "Stop", &routine.key, "remove")]})
         });
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    if !nodes.is_empty() {
+        // As many as fit in a list.
+        let items = nodes.iter().take(100);
+        let items = items.map(|(id, name, how)| json!({"id": id, "title": name, "text": how}));
+        blocks.push(json!({"type": "heading", "text": "Your nodes"}));
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+        let items = KINDS.iter().map(|(kind, title)| {
+            let (text, button) = if quiet.contains(*kind) {
+                (
+                    "I keep quiet about this.",
+                    button("warn", "Warn me", kind, "plain"),
+                )
+            } else {
+                (
+                    "I warn you once.",
+                    button("quiet", "Don't warn me", kind, "plain"),
+                )
+            };
+            json!({"id": kind, "title": title, "text": text, "buttons": [button]})
+        });
+        blocks.push(json!({"type": "heading", "text": "What I watch"}));
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
     blocks.push(json!({"type": "heading", "text": "What I know about you"}));
