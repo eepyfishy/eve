@@ -2,7 +2,7 @@
 
 **An agentic assistant designed to work across devices, powered by [eef](https://github.com/eepyfishy/eef).**
 
-> **Status:** Early. A first eve is here as a [module for eef](docs/module.md): one ongoing conversation per person, memories you can see and remove, and routines that start only after your yes. It has been tried with a language model on one computer, but not yet inside an installed eef. There is no release or installer. The rest of this page describes the intended assistant.
+> **Status:** Early. A first eve is here as a [module for eef](docs/module.md): one ongoing conversation per person, memories you can see and remove, and routines that start only after your yes. She can also tell you how your own nodes are and warn you once about what matters. Version 0.2.0 has been tried for real inside an installed eef test build (0.5.0-alpha.18), on one computer with two connected nodes. There is no release or installer yet. The rest of this page describes the intended assistant.
 
 ## What is eve?
 

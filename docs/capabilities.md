@@ -1,8 +1,24 @@
 # Capabilities and implementation status
 
-All capabilities below are planned for eve. This repository currently contains
-documentation only; no eve application or end-to-end demo is included. Features
-implemented in eef alone do not prove an eve integration works.
+A first eve runs as a [module for eef](module.md). What has been tried for real
+is listed first; everything in the second table is planned. Features implemented
+in eef alone do not prove an eve integration works.
+
+## Tried for real
+
+Version 0.2.0 (cbd6c2c) inside an installed eef test build (0.5.0-alpha.18) on
+Windows 11, with a local language model and two connected nodes:
+
+| Capability | Seen | Not tried for real yet |
+| --- | --- | --- |
+| Conversation | Answers in English and Thai | Long conversations |
+| How your nodes are | Shows both nodes; answers questions about them | |
+| Warnings | One warning about a nearly full drive, as a notice and on her page | Memory, heat, a node going offline |
+| Forgetting a person | Their texts are gone from her file | |
+| Routines | A reminder at the agreed time (0.1.0) | Again with 0.2.0 |
+| Memory shared by nodes | Only in eef's tests, with a helper program | Two real nodes |
+
+## Planned
 
 | Capability | Public objective | Public verification |
 | --- | --- | --- |
