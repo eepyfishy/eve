@@ -7,6 +7,8 @@ model is loaded for that.
 
 - **Remembers** what you tell her, per person, on your own nodes. Every memory is
   on her page with a button to forget it.
+- **Never drops anything old** to make room (0.3.8, with eef 0.5.0-alpha.25). From 80% on her page says how
+  full her memory of you is, at 90% she says so once, and reminders come also when it is full.
 - **Routines:** she says something at a time you agreed on. Nothing starts before
   you press Yes, and no model is needed when the moment comes.
 - **Models are parts, not eve.** She asks eef for an answer, never for a model by

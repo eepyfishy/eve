@@ -1,6 +1,6 @@
 //! eve's page, described in blocks that any dashboard of eef can draw.
 use crate::clock;
-use crate::eve::Eve;
+use crate::eve::{Eve, SOON};
 use crate::memory::{By, Memory, Wish};
 use crate::watch::KINDS;
 use serde_json::{Value, json};
@@ -88,10 +88,25 @@ pub fn person(
     if thinking {
         entries.push(json!({"id": "thinking", "text": "eve is thinking"}));
     }
-    let mut blocks = vec![
+    let mut blocks = vec![];
+    if eve.full >= SOON {
+        let text = if eve.full >= 100 {
+            "My memory of you is full. I can't keep anything new, so I can't answer you either. \
+             Your reminders still come, and nothing old was dropped."
+                .to_owned()
+        } else {
+            format!(
+                "My memory of you is {}% full. When it is full I can't keep anything new. \
+                 I never drop anything old by myself.",
+                eve.full
+            )
+        };
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    blocks.extend([
         json!({"type": "thread", "entries": entries}),
         json!({"type": "ask", "name": "say", "label": "Write to eve", "button": "Send"}),
-    ];
+    ]);
     if memory.unanswered().is_some() && !thinking {
         if let Some((_, why)) = eve.trouble.as_ref().filter(|(p, _)| *p == memory.person) {
             blocks.push(json!({"type": "text", "text": format!("I could not answer: {why}.")}));

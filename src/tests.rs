@@ -22,6 +22,8 @@ struct Shared {
     values: BTreeMap<(String, String), Value>,
     wakes: BTreeMap<(String, String), i64>,
     last: u64,
+    /// Percent.
+    full: u64,
 }
 
 /// One node with eve on it.
@@ -66,6 +68,10 @@ impl Eef for Node {
                 shared.notes.remove(&person);
                 shared.values.retain(|(p, _), _| *p != person);
                 json!({})
+            }
+            "store.room" => json!({"used_bytes": shared.full, "limit_bytes": 100}),
+            "store.add" if shared.full >= 100 && !person.is_empty() => {
+                return Err("this memory is full".into());
             }
             "store.add" => {
                 shared.last += 1;
@@ -954,4 +960,58 @@ fn several_things_are_one_job_and_each_has_its_end() {
     let page = here.page();
     assert!(page.contains("one.txt") && page.contains("and more."));
     assert!(page.contains("Look in a folder on Shelf: that did not work (module command off)."));
+}
+
+#[test]
+fn a_full_memory_is_said_and_reminders_still_come() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "tell me at 12 to eat");
+    let mut thought = reply("At 12:00?");
+    thought["routines"] =
+        json!([{"title": "Eat", "say": "Eat!", "at": "12:00", "on_date": "2026-12-25"}]);
+    here.answer(thought);
+    let yes = here.button("yes");
+    here.press("yes", &yes);
+    let ((person, name), at) = shared
+        .borrow()
+        .wakes
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), *v))
+        .unwrap();
+
+    shared.borrow_mut().full = 79;
+    here.news();
+    assert!(!here.page().contains("% full") && here.node.notices.is_empty());
+    shared.borrow_mut().full = 85;
+    here.news();
+    assert!(here.page().contains("85% full") && here.node.notices.is_empty());
+    // One notice, not one for every percent, also after a restart.
+    shared.borrow_mut().full = 91;
+    here.news();
+    shared.borrow_mut().full = 93;
+    here.again();
+    assert!(here.page().contains("93% full"));
+    here.news();
+    assert_eq!(here.node.notices, ["My memory of you is 91% full."]);
+
+    shared.borrow_mut().full = 100;
+    let line = json!({"event": "page", "name": "say", "value": "hi"});
+    let why = here.eve.hear(&mut here.node, &line).unwrap_err();
+    here.eve.failed(&mut here.node, &why);
+    assert!(here.page().contains("My memory of you is full."));
+    NOW.set(at);
+    here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    assert_eq!(here.node.notices.last().unwrap(), "Eat!");
+
+    // Once there is room again, she would say it again another time.
+    shared.borrow_mut().full = 10;
+    here.news();
+    assert!(!here.page().contains("memory of you"));
+    shared.borrow_mut().full = 90;
+    here.news();
+    assert_eq!(here.node.notices.len(), 3);
+    NOW.set(FRIDAY);
 }

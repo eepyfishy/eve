@@ -15,6 +15,10 @@ use std::path::PathBuf;
 const FRESH: i64 = 60 * MINUTE;
 /// Another node's news is worth a notice only for this long.
 const NEWS: i64 = 15 * MINUTE;
+/// From how many percent on the page says how full her memory is, and from
+/// how many on she says so once by herself.
+pub const SOON: u64 = 80;
+const NEARLY: u64 = 90;
 /// Letters of what a person says about how she should be with them.
 const MANNER: usize = 600;
 
@@ -51,6 +55,8 @@ pub struct Eve {
     pub running: BTreeSet<String>,
     /// The page as eefn has it.
     shown: Value,
+    /// How full her memory of who is here is, in percent.
+    pub full: u64,
     pub zone: Box<dyn Zone>,
     clock: fn() -> i64,
 }
@@ -70,6 +76,7 @@ impl Eve {
             watch: Watch::default(),
             running: BTreeSet::new(),
             shown: Value::Null,
+            full: 0,
             zone,
             clock,
         }
@@ -94,6 +101,7 @@ impl Eve {
                 .extend(memory.thread.iter().map(|said| said.key.clone()));
             self.think(eef, &memory)?;
         }
+        self.room(eef)?;
         self.show(eef)
     }
 
@@ -133,6 +141,7 @@ impl Eve {
             Some(_) => return Ok(()),
             None => self.thought(eef, line)?,
         }
+        self.room(eef)?;
         self.show(eef)
     }
 
@@ -302,9 +311,51 @@ impl Eve {
         } else {
             routine.is.say.clone()
         };
-        let key = memory.say(eef, By::Eve, &say, &self.node, true)?;
-        self.told.insert(key);
+        let kept = memory.say(eef, By::Eve, &say, &self.node, true);
+        self.kept(eef, kept);
         self.tell(eef, person, &say)
+    }
+
+    /// What she has to say now is said also when it cannot be written down,
+    /// such as when her memory is full.
+    fn kept(&mut self, eef: &mut dyn Eef, kept: Result<String, String>) {
+        match kept {
+            Ok(key) => drop(self.told.insert(key)),
+            Err(why) => self.miss(eef, "store.add", &why),
+        }
+    }
+
+    /// Nothing old is dropped to make room, so the person has to know in time.
+    fn room(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        self.full = 0;
+        let Some(person) = self.person.clone() else {
+            return Ok(());
+        };
+        // An older eefn does not say.
+        let Ok(room) = eef.call("store.room", json!({"person": person})) else {
+            return Ok(());
+        };
+        let (used, limit) = (room["used_bytes"].as_u64(), room["limit_bytes"].as_u64());
+        let (Some(used), Some(limit @ 1..)) = (used, limit) else {
+            return Ok(());
+        };
+        self.full = used.saturating_mul(100) / limit;
+        let told = eef.call("store.get", json!({"person": person, "name": "full"}))?;
+        let told = told["data"] == true;
+        if self.full >= NEARLY && !told {
+            eef.call(
+                "store.set",
+                json!({"person": person, "name": "full", "data": true}),
+            )?;
+            let say = format!("My memory of you is {}% full.", self.full.min(100));
+            self.tell(eef, &person, &say)?;
+        } else if self.full < SOON && told {
+            eef.call(
+                "store.set",
+                json!({"person": person, "name": "full", "data": null}),
+            )?;
+        }
+        Ok(())
     }
 
     /// How the nodes are, once a minute. One node warns, everyone who did not
@@ -327,8 +378,8 @@ impl Eve {
             warned.extend(new.iter().map(|warning| warning.key.clone()));
             memory.set(eef, "warned", json!(warned))?;
             for warning in new {
-                let key = memory.say(eef, By::Eve, &warning.say, &self.node, true)?;
-                self.told.insert(key);
+                let kept = memory.say(eef, By::Eve, &warning.say, &self.node, true);
+                self.kept(eef, kept);
                 self.tell(eef, &person, &warning.say)?;
             }
         }
@@ -356,8 +407,8 @@ impl Eve {
         let (say, brief) = tasks::end(&kept.is.tasks, state, &line["parts"]);
         // On the screen only that it is there, not what a file says.
         let short = brief.clone().unwrap_or_else(|| say.clone());
-        let key = memory.report(eef, say, brief, &self.node)?;
-        self.told.insert(key);
+        let ended = memory.report(eef, say, brief, &self.node);
+        self.kept(eef, ended);
         memory.forget(eef, &kept.note)?;
         self.tell(eef, person, &short)
     }
@@ -376,7 +427,7 @@ impl Eve {
         if self.person.as_deref() == Some(person) && self.uses.contains("notices") {
             let title = say.chars().take(180).collect::<String>();
             if let Err(error) = eef.call("notice.show", json!({"title": title})) {
-                self.miss(eef, "notice.show", &error)?;
+                self.miss(eef, "notice.show", &error);
             }
         }
         Ok(())
@@ -542,7 +593,7 @@ impl Eve {
                     if possible {
                         memory.wish(eef, wish)?;
                     } else {
-                        self.miss(eef, "routine", "the model gave a time that does not exist")?;
+                        self.miss(eef, "routine", "the model gave a time that does not exist");
                     }
                 }
                 let tasks = thought.tasks(&thinking.can, &memory);
@@ -552,14 +603,14 @@ impl Eve {
                     // missing, such as where the file is.
                     let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
                     if thought.wants_done(&memory) && !asks {
-                        self.miss(eef, "task", "the model chose something that is not open")?;
+                        self.miss(eef, "task", "the model chose something that is not open");
                         say = "I did nothing. Either that is turned off for me there, or I got \
                                it wrong. Which computer, and what exactly?"
                             .into();
                     }
                 } else if let Err(why) = self.ask(eef, &memory, tasks) {
                     // Not her promise, which would be wrong now.
-                    self.miss(eef, "job.propose", &why)?;
+                    self.miss(eef, "job.propose", &why);
                     say = format!("I can't do that: {why}.");
                 }
                 let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
@@ -567,7 +618,7 @@ impl Eve {
                 Ok(())
             }
             Err(why) => {
-                self.miss(eef, "model.run", &why)?;
+                self.miss(eef, "model.run", &why);
                 // Too much for a small model: once more with less of it.
                 if why.contains("context") && thinking.history > mind::HISTORY / 4 {
                     return self.begin(eef, &memory, thinking.key, thinking.history / 3);
@@ -587,11 +638,12 @@ impl Eve {
 
     /// What did not work, without anything a person said: this is what eef
     /// or eve should do better.
-    fn miss(&self, eef: &mut dyn Eef, what: &str, why: &str) -> Result<(), String> {
+    fn miss(&self, eef: &mut dyn Eef, what: &str, why: &str) {
         let why = why.chars().take(300).collect::<String>();
         let data = json!({"v": 1, "what": what, "why": why, "node": self.node});
-        eef.call("store.add", json!({"kind": "miss", "data": data}))
-            .map(drop)
+        if let Err(error) = eef.call("store.add", json!({"kind": "miss", "data": data})) {
+            eprintln!("what did not work was not kept: {error}");
+        }
     }
 
     /// Something went wrong while handling a line. She goes on.
@@ -600,7 +652,8 @@ impl Eve {
         if let Some(person) = &self.person {
             self.trouble = Some((person.clone(), why.into()));
         }
-        let _ = self.miss(eef, "eve", why);
+        self.miss(eef, "eve", why);
+        let _ = self.room(eef);
         let _ = self.show(eef);
     }
 
