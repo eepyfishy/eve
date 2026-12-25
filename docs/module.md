@@ -49,3 +49,10 @@ her own when you ask, and in correct grammar. Anything beyond that comes from yo
 you** on her page you say in your own words how she should be, such as "tease me more" or "keep it
 short", and you can take it back there. It is kept with what she knows about you, counts for you alone,
 and changes only how she talks: not what is true, and not what she may do.
+
+## What she knows about you
+
+Every fact keeps when and on which node you told it. When you say that something changed, the old fact
+is not deleted: it moves to **How it was before**, so she can still talk about it. If she got that wrong,
+press **Still true**. **Forget** removes a fact for good. Older facts come along when you talk about
+something they fit, so she does not have to read everything each time.

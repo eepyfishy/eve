@@ -1,6 +1,6 @@
 //! What eve asks a model, and what she makes of its answer. The model only
 //! suggests; eve decides what happens with that, and asks before she acts.
-use crate::clock::{DAYS, When, Zone};
+use crate::clock::{self, DAYS, When, Zone};
 use crate::memory::{By, Fact, Kept, Memory, Routine, Wish};
 use crate::tasks::{Can, Do, Task};
 use serde::Deserialize;
@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 /// How much of the thread goes along, in bytes.
 pub const HISTORY: usize = 6000;
 const FACTS: usize = 60;
+/// Things that are over which go along.
+const PAST: usize = 10;
 const ANSWER_TOKENS: u32 = 1024;
 
 /// What the person wants. A model decides this first, and only what goes with
@@ -33,6 +35,9 @@ pub struct Thought {
     pub asks: Vec<Asks>,
     pub forget: Vec<String>,
     pub remember: Vec<String>,
+    /// What she knows that is not true any more.
+    #[serde(default)]
+    pub no_longer: Vec<String>,
     pub routines: Vec<Suggested>,
     pub stop_routines: Vec<String>,
     pub tasks: Vec<Chosen>,
@@ -122,18 +127,41 @@ fn named<T>(list: &[T], letter: char, name: &str) -> Option<usize> {
     (1..=list.len()).contains(&number).then(|| number - 1)
 }
 
+/// What the person wrote last.
+fn newest(memory: &Memory) -> &str {
+    let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+    last.map_or("", |said| said.is.text.as_str())
+}
+
 impl Thought {
     fn wants(&self, what: Asks) -> bool {
         self.asks.is_empty() || self.asks.contains(&what)
     }
 
+    /// Whether this may be about what they told. Small models note something
+    /// and still call it talk; only in answer to a question that is a copy or
+    /// a guess.
+    fn tells(&self, memory: &Memory) -> bool {
+        self.wants(Asks::Remember)
+            || self.asks == [Asks::Talk] && !newest(memory).contains(['?', '\u{ff1f}', '\u{61f}'])
+    }
+
     /// What is worth keeping about them.
-    pub fn facts(&self) -> &[String] {
-        if self.wants(Asks::Remember) {
+    pub fn facts(&self, memory: &Memory) -> &[String] {
+        if self.tells(memory) {
             &self.remember
         } else {
             &[]
         }
+    }
+
+    /// What their newest message says is not so any more.
+    pub fn over<'a>(&self, memory: &'a Memory, listed: &[String]) -> Vec<&'a Kept<Fact>> {
+        // Something they asked to forget is not kept as the past.
+        if !self.tells(memory) || self.asks.contains(&Asks::Forget) {
+            return vec![];
+        }
+        meant(memory, listed, &self.no_longer)
     }
 
     /// Whether the model says that it chose something to do.
@@ -162,10 +190,15 @@ impl Thought {
     }
 
     /// What needs the person's yes.
-    pub fn wishes(&self, memory: &Memory, zone: &dyn Zone, now: i64) -> Vec<Wish> {
+    pub fn wishes(
+        &self,
+        memory: &Memory,
+        listed: &[String],
+        zone: &dyn Zone,
+        now: i64,
+    ) -> Vec<Wish> {
         let wanted = |what, list: usize| if self.wants(what) { list } else { 0 };
-        let newest = memory.thread.iter().rfind(|said| said.is.by == By::Person);
-        let words = newest.map_or("", |said| said.is.text.as_str());
+        let words = newest(memory);
         let routines = self
             .routines
             .iter()
@@ -195,17 +228,12 @@ impl Thought {
                     ),
                 },
             });
-        let facts = recent(&memory.facts);
-        let facts = self
-            .forget
-            .iter()
-            .take(wanted(Asks::Forget, self.forget.len()))
-            .filter_map(move |name| {
-                let fact = &facts[named(facts, 'F', name)?];
-                Some(Wish::ForgetFact {
-                    note: fact.note.clone(),
-                    text: fact.is.text.clone(),
-                })
+        let forget = &self.forget[..wanted(Asks::Forget, self.forget.len())];
+        let facts = meant(memory, listed, forget)
+            .into_iter()
+            .map(|fact| Wish::ForgetFact {
+                note: fact.note.clone(),
+                text: fact.is.text.clone(),
             });
         let stops = self
             .stop_routines
@@ -222,9 +250,80 @@ impl Thought {
     }
 }
 
-/// The facts that go along with a question: the newest ones.
-fn recent(facts: &[Kept<Fact>]) -> &[Kept<Fact>] {
-    &facts[facts.len().saturating_sub(FACTS)..]
+/// Pieces of three letters, in any language, also one without spaces.
+fn pieces(text: &str) -> std::collections::BTreeSet<[char; 3]> {
+    let letters = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<Vec<_>>();
+    letters
+        .windows(3)
+        .filter(|three| !three.iter().any(|c| c.is_whitespace()))
+        .map(|three| [three[0], three[1], three[2]])
+        .collect()
+}
+
+/// The facts that go along with a question: the newest ones, and of the older
+/// ones those that share the most with what is being talked about.
+pub fn chosen(memory: &Memory) -> Vec<&Kept<Fact>> {
+    let facts = &memory.facts;
+    let (older, newer) = facts.split_at(facts.len().saturating_sub(FACTS / 2));
+    let about = memory.thread.iter().rev().take(4);
+    let about = about.fold(String::new(), |all, said| all + " " + &said.is.text);
+    let about = pieces(&about);
+    // What many facts have in common says little about any of them.
+    let own = older.iter().map(|fact| pieces(&fact.is.text));
+    let own = own.collect::<Vec<_>>();
+    let mut common = std::collections::BTreeMap::<[char; 3], usize>::new();
+    for piece in own.iter().flatten().filter(|piece| about.contains(*piece)) {
+        *common.entry(*piece).or_default() += 1;
+    }
+    let mut older = older
+        .iter()
+        .zip(&own)
+        .enumerate()
+        .map(|(at, (fact, own))| {
+            let shared = own.iter().filter_map(|piece| common.get(piece));
+            (shared.map(|facts| 1000 / facts).sum::<usize>(), at, fact)
+        })
+        .collect::<Vec<_>>();
+    older.sort_by_key(|(shared, at, _)| std::cmp::Reverse((*shared, *at)));
+    older.truncate(FACTS - FACTS / 2);
+    older.sort_by_key(|(_, at, _)| *at);
+    older
+        .into_iter()
+        .map(|(_, _, fact)| fact)
+        .chain(newer)
+        .collect()
+}
+
+/// The facts behind names such as "F2", as they were listed in the question:
+/// a button may have changed what she knows since.
+fn meant<'a>(memory: &'a Memory, listed: &[String], names: &[String]) -> Vec<&'a Kept<Fact>> {
+    let mut found = names
+        .iter()
+        .filter_map(|name| named(listed, 'F', name))
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    let fact = |at: usize| memory.facts.iter().find(|fact| fact.key == listed[at]);
+    found.into_iter().filter_map(fact).collect()
+}
+
+/// What was true once, for when they talk about how it was.
+fn past(memory: &Memory, zone: &dyn Zone) -> String {
+    let past = &memory.past[memory.past.len().saturating_sub(PAST)..];
+    if past.is_empty() {
+        return String::new();
+    }
+    let lines = past.iter().map(|fact| {
+        let over = clock::day(zone, fact.is.over_ms.unwrap_or_default());
+        format!("- {} (until {over})\n", fact.is.text)
+    });
+    format!(
+        "Not true any more, only how it was before:\n{}",
+        lines.collect::<String>()
+    )
 }
 
 /// Any of the names that exist, or nothing at all.
@@ -241,9 +340,10 @@ fn names(letter: char, count: usize) -> Value {
 fn schema(memory: &Memory, can: &[Can]) -> Value {
     let text = json!({"type": "string"});
     let mut schema = json!({"type": "object", "additionalProperties": false,
-        "required": ["asks", "forget", "remember", "routines", "stop_routines", "to_person"],
+        "required": ["asks", "forget", "no_longer", "remember", "routines", "stop_routines", "to_person"],
         "properties": {
-            "asks": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["talk", "remember", "forget", "remind_once", "remind_repeatedly", "stop_routine"]}}, "forget": names('F', recent(&memory.facts).len()),
+            "asks": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["talk", "remember", "forget", "remind_once", "remind_repeatedly", "stop_routine"]}}, "forget": names('F', chosen(memory).len()),
+            "no_longer": names('F', chosen(memory).len()),
             "remember": {"type": "array", "items": text, "maxItems": 5},
             "routines": {"type": "array", "maxItems": 3, "items": {
                 "type": "object", "additionalProperties": false,
@@ -351,9 +451,7 @@ fn letters(text: &str) -> Option<&'static str> {
 /// The last words, because small models follow those best. Their message is
 /// not repeated here: a small model then says it back to them.
 fn tongue(memory: &Memory) -> String {
-    let newest = memory.thread.iter().rfind(|said| said.is.by == By::Person);
-    let letters = newest
-        .and_then(|said| letters(&said.is.text))
+    let letters = letters(newest(memory))
         .map(|name| format!(" It is written in {name} letters, so to_person is too."))
         .unwrap_or_default();
     format!(
@@ -425,6 +523,8 @@ routines, or just talk. remember: it tells something lasting about them. forget.
 remind_repeatedly: every day, every week or on some weekdays. stop_routine. Fill in only the parts below that go with it.
 - forget: names from the list of what you know, such as F1, only when they \
 ask you to forget something, never for a program or a computer.
+- no_longer: names from that same list, such as F1, that their newest message says are not true any \
+more, such as a job they left. Then asks has remember, and what is true instead goes in remember.
 - remember: short sentences about them worth keeping for years, such as who they are, what they \
 like, need or can't stand, when they tell you such a thing or ask you to remember it. Not how today \
 is or what happened in it, not what they think of you, not what they ask you to do, not what you already know.
@@ -442,27 +542,30 @@ to_person asks whether it is right, and never says that it is done.
 
 Examples:
 They: call the plumber tomorrow at 3, don't let me forget
-You: {\"asks\":[\"remind_once\"],\"forget\":[],\"remember\":[],\"routines\":[{\"at\":\"15:00\",\
+You: {\"asks\":[\"remind_once\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"15:00\",\
 \"in_minutes\":0,\"on_date\":\"(tomorrow's date)\",\"on_days\":[],\"say\":\"Time to call the \
 plumber.\",\"title\":\"Call the plumber\"}],\"stop_routines\":[],\"to_person\":\"Tomorrow at 15:00, \
 is that right?\"}
 They: ping me in half an hour
-You: {\"asks\":[\"remind_once\"],\"forget\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
+You: {\"asks\":[\"remind_once\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
 \"in_minutes\":30,\"on_date\":\"\",\"on_days\":[],\"say\":\"Half an hour is over.\",\"title\":\"Half \
 an hour\"}],\"stop_routines\":[],\"to_person\":\"In 30 minutes, right?\"}
 They: water the flowers on workdays at 9, remind me please
-You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
+You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
 \"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"],\"say\":\"Time to \
 water the flowers.\",\"title\":\"Water the flowers\"}],\"stop_routines\":[],\"to_person\":\"Monday \
 to Friday at 9:00, right?\"}
 They: what do you know about me, and which routines do I have?
-You: {\"asks\":[\"talk\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
+You: {\"asks\":[\"talk\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
 the lists say, in your own words, without names such as F1)\"}
 They: turn the music off on the big computer
-You: {\"asks\":[\"talk\"],\"forget\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+You: {\"asks\":[\"talk\"],\"forget\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"I can't do that yet.\"}
+They, when F2 says \"Lives in Rome\": I moved to Oslo last week
+You: {\"asks\":[\"remember\"],\"forget\":[],\"no_longer\":[\"F2\"],\"remember\":[\"Lives in Oslo\"],\"routines\":[],\
+\"stop_routines\":[],\"to_person\":\"Oslo, that is a change. How is it so far?\"}
 They: I hate mornings, by the way
-You: {\"asks\":[\"remember\"],\"forget\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
+You: {\"asks\":[\"remember\"],\"forget\":[],\"no_longer\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"Noted, no early plans from me.\"}";
 
 /// How their computers are, for when they ask about it.
@@ -523,10 +626,10 @@ pub fn question(
     can: &[Can],
     now: &str,
     history: usize,
+    zone: &dyn Zone,
 ) -> Value {
-    let facts = recent(&memory.facts)
-        .iter()
-        .map(|fact| fact.is.text.clone());
+    let facts = chosen(memory);
+    let facts = facts.iter().map(|fact| fact.is.text.clone());
     let routines = memory
         .routines
         .iter()
@@ -536,7 +639,7 @@ pub fn question(
          have one ongoing conversation with them, which you remember. \
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
-         {HOW}\n{doing}\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.\n\n{WHO}{manner}\n\n{tongue}",
+         {HOW}\n{doing}\nWhat you know about them:\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}.\n\n{WHO}{manner}\n\n{tongue}",
         tongue = tongue(memory),
         manner = manner(memory),
         limits = if can.is_empty() {
@@ -549,6 +652,7 @@ pub fn question(
         nodes = computers(nodes),
         name = memory.name,
         facts = numbered('F', facts),
+        past = past(memory, zone),
         routines = numbered('R', routines),
     );
     // The newest words that fit. Some models refuse two messages in a row

@@ -57,6 +57,9 @@ impl Do {
             Do::ListFolder | Do::ReadFile | Do::WriteFile | Do::OpenApp
         )
     }
+    fn on_files(self) -> bool {
+        matches!(self, Do::ListFolder | Do::ReadFile | Do::WriteFile)
+    }
     fn needs_text(self) -> bool {
         matches!(self, Do::ShowNotice | Do::WriteFile)
     }
@@ -87,6 +90,49 @@ pub fn open(answer: &Value, names: &[(String, String, String)]) -> Vec<Can> {
     known.take(20).collect()
 }
 
+/// "C:\\notes.txt", "/home/me", "\\\\disk\\photos" or "~/notes", not "my notes".
+fn whole(path: &str) -> bool {
+    let path = path.trim();
+    let drive = path.as_bytes();
+    path.starts_with(['/', '~', '\\'])
+        || drive.len() > 1 && drive[0].is_ascii_alphabetic() && drive[1] == b':'
+}
+
+#[cfg(test)]
+#[test]
+fn a_notice_is_no_way_out_and_a_file_has_a_whole_path() {
+    let can = [Can {
+        node: "a".into(),
+        name: "Desk".into(),
+        tasks: ALL.to_vec(),
+    }];
+    let task = |what, path: &str, text: &str| {
+        let (path, text) = (path.into(), text.into());
+        let (node, on) = ("a".into(), "Desk".into());
+        Task {
+            what,
+            node,
+            on,
+            path,
+            text,
+        }
+        .possible(&can)
+    };
+    assert!(task(Do::ShowNotice, "", "Dinner"));
+    assert!(!task(Do::ShowNotice, "chrome", "Chrome closed"));
+    for path in [
+        r"C:\notes.txt",
+        "/home/me",
+        r"\\disk\photos",
+        "~/notes",
+        "d:/x",
+    ] {
+        assert!(task(Do::ReadFile, path, ""), "{path}");
+    }
+    assert!(!task(Do::ReadFile, "notes file", "") && !task(Do::ListFolder, "", ""));
+    assert!(task(Do::OpenApp, "notepad", ""));
+}
+
 /// One thing to do on one node, kept until its end is known.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Task {
@@ -106,6 +152,10 @@ impl Task {
     pub fn possible(&self, can: &[Can]) -> bool {
         (!self.what.needs_path() || !self.path.trim().is_empty())
             && (!self.what.needs_text() || !self.text.trim().is_empty())
+            // A small model that finds nothing fitting shows a notice about
+            // the app or the file instead: that is not what they wanted.
+            && (self.what != Do::ShowNotice || self.path.trim().is_empty())
+            && (!self.what.on_files() || whole(&self.path))
             && can
                 .iter()
                 .any(|can| can.node == self.node && can.tasks.contains(&self.what))

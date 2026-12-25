@@ -1,4 +1,5 @@
 //! eve's page, described in blocks that any dashboard of eef can draw.
+use crate::clock;
 use crate::eve::Eve;
 use crate::memory::{By, Memory, Wish};
 use crate::watch::KINDS;
@@ -6,7 +7,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// About how much of the thread the page holds, in bytes.
-const THREAD: usize = 120_000;
+const THREAD: usize = 100_000;
+/// How many facts it lists.
+const FACTS: usize = 100;
 
 fn button(name: &str, label: &str, value: &str, kind: &str) -> Value {
     json!({"name": name, "label": label, "value": value, "kind": kind})
@@ -185,10 +188,34 @@ pub fn person(
     if memory.facts.is_empty() {
         blocks.push(json!({"type": "text", "quiet": true, "text": "Only your name so far."}));
     } else {
-        let items = memory.facts.iter().rev().map(|fact| {
-            json!({"id": fact.key, "title": fact.is.text,
-                "buttons": [button("forget-fact", "Forget", &fact.key, "remove")]})
+        let items = memory.facts.iter().rev().take(FACTS).map(|fact| {
+            let day = clock::day(&*eve.zone, fact.since());
+            let mut told = format!("You told me on {day}");
+            let node = nodes.iter().find(|(id, _, _)| *id == fact.is.node);
+            if let Some((_, name, _)) = node {
+                told += &format!(", on {name}");
+            }
+            json!({"id": fact.key, "title": fact.is.text, "text": told + ".", "buttons": [
+                button("fact-over", "Not any more", &fact.key, "plain"),
+                button("forget-fact", "Forget", &fact.key, "remove")]})
         });
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    if memory.facts.len() > FACTS {
+        let all = memory.facts.len();
+        let text = format!("The newest {FACTS} of {all}. I still know the others.");
+        blocks.push(json!({"type": "text", "quiet": true, "text": text}));
+    }
+    if !memory.past.is_empty() {
+        let items = memory.past.iter().rev().take(FACTS).map(|fact| {
+            let from = clock::day(&*eve.zone, fact.since());
+            let to = clock::day(&*eve.zone, fact.is.over_ms.unwrap_or_default());
+            json!({"id": fact.key, "title": fact.is.text,
+                "text": format!("Told on {from}, over since {to}."), "buttons": [
+                button("fact-true", "Still true", &fact.key, "plain"),
+                button("forget-fact", "Forget", &fact.key, "remove")]})
+        });
+        blocks.push(json!({"type": "heading", "text": "How it was before"}));
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
     blocks.push(json!({"type": "heading", "text": "How I am with you"}));

@@ -147,6 +147,12 @@ fn minutes(at: &str) -> Option<i64> {
     ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(hour * 60 + minute)
 }
 
+/// Only the day.
+pub fn day(zone: &dyn Zone, utc_ms: i64) -> String {
+    let (year, month, day) = date(zone.local(utc_ms).div_euclid(DAY));
+    format!("{year}-{month:02}-{day:02}")
+}
+
 /// "Friday 2026-12-25 19:00".
 pub fn words(zone: &dyn Zone, utc_ms: i64) -> String {
     let local = zone.local(utc_ms);

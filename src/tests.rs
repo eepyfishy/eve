@@ -246,8 +246,8 @@ fn one_conversation_that_outlives_a_restart() {
         "she still knows who is here and what was said"
     );
     let memory = crate::memory::Memory::load(&mut here.node, "p1").unwrap();
-    memory.learn(&mut here.node, "likes tea.").unwrap();
-    memory.learn(&mut here.node, "F1: Likes tea").unwrap();
+    memory.learn(&mut here.node, "likes tea.", "a").unwrap();
+    memory.learn(&mut here.node, "F1: Likes tea", "a").unwrap();
     here.press("say", "what do I like?");
     let question = here.node.asked[1].1.to_string();
     assert!(question.contains("F1: Likes tea") && !question.contains("F2: Likes tea"));
@@ -496,20 +496,33 @@ fn only_what_was_asked_for_counts() {
     .as_str()
     .unwrap()
     .to_owned();
+    here.press("say", "what do I like?");
     let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
     let thought = |asks: &str| -> crate::mind::Thought {
         serde_json::from_value(json!({"asks": [asks], "remember": ["Likes tea"],
             "routines": [{"title": "Eat", "say": "Eat!", "at": "12:00", "on_days": ["fri"]}]}))
         .unwrap()
     };
-    let wishes = |asks| thought(asks).wishes(&memory, &crate::clock::Here, 0).len();
-    assert_eq!((wishes("talk"), thought("talk").facts().len()), (0, 0));
-    let days = |asks| match &thought(asks).wishes(&memory, &crate::clock::Here, 0)[..] {
+    let wishes = |asks| {
+        thought(asks)
+            .wishes(&memory, &[], &crate::clock::Here, 0)
+            .len()
+    };
+    assert_eq!(
+        (wishes("talk"), thought("talk").facts(&memory).len()),
+        (0, 0)
+    );
+    let days = |asks| match &thought(asks).wishes(&memory, &[], &crate::clock::Here, 0)[..] {
         [crate::memory::Wish::Routine { routine }] => routine.when.days.len(),
         other => panic!("{other:?}"),
     };
     assert_eq!((days("remind_once"), days("remind_repeatedly")), (0, 1));
-    assert_eq!(thought("remember").facts().len(), 1);
+    assert_eq!(thought("remember").facts(&memory).len(), 1);
+    // Told, not asked: a note counts even when the model calls it talk.
+    here.press("say", "I like tea");
+    let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
+    assert_eq!(thought("talk").facts(&memory).len(), 1);
+    assert_eq!(thought("remind_once").facts(&memory).len(), 0);
 }
 
 #[test]
@@ -702,6 +715,131 @@ fn eef_can_say_no_and_so_can_the_person() {
     let question = here.node.asked.last().unwrap().1.to_string();
     assert!(question.contains("You cannot do anything else yet") && !question.contains("N1"));
     assert!(here.page().contains("modules permit eepyfishy.eve jobs"));
+}
+
+#[test]
+fn what_changed_becomes_the_past_and_can_come_back() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let thought = |asks: &[&str], remember: &[&str], no_longer: &[&str], forget: &[&str]| {
+        json!({"asks": asks, "forget": forget, "no_longer": no_longer, "remember": remember,
+            "routines": [], "stop_routines": [], "tasks": [], "to_person": "Hi."})
+    };
+    here.press("say", "I am a baker and have a cat");
+    here.answer(thought(
+        &["remember"],
+        &["Is a baker", "Has a cat"],
+        &[],
+        &[],
+    ));
+    let load = |here: &mut Place| crate::memory::Memory::load(&mut here.node, "p1").unwrap();
+    let texts = |facts: &[crate::memory::Kept<crate::memory::Fact>]| {
+        facts
+            .iter()
+            .map(|fact| fact.is.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let baker = load(&mut here)
+        .facts
+        .iter()
+        .position(|f| f.is.text == "Is a baker");
+    let baker = format!("F{}", baker.unwrap() + 1);
+    let told = load(&mut here).facts[0].since();
+
+    // Only when that is what they said.
+    here.press("say", "how are you?");
+    here.answer(thought(&["talk"], &[], &[&baker], &[]));
+    assert_eq!(load(&mut here).facts.len(), 2);
+
+    assert!(here.page().contains(", on Desk."));
+    NOW.set(FRIDAY + 86_400_000);
+    here.press("say", "I am a nurse now");
+    here.answer(thought(
+        &["remember"],
+        &["Is a nurse"],
+        &[&baker, &baker, "F9"],
+        &[],
+    ));
+    let memory = load(&mut here);
+    assert_eq!(texts(&memory.past), ["Is a baker"]);
+    assert_eq!(memory.past[0].since(), told);
+    assert_eq!(memory.facts.len(), 2);
+    assert!(here.page().contains("How it was before"));
+    here.press("say", "what did I do before?");
+    let asked = here.node.asked.last().unwrap().1["messages"][0]["content"].to_string();
+    assert!(asked.contains("- Is a baker (until "));
+    here.answer(thought(&["talk"], &[], &[], &[]));
+
+    let value = here.button("fact-true");
+    here.press("fact-true", &value);
+    let memory = load(&mut here);
+    assert!(memory.past.is_empty() && memory.facts.len() == 3);
+    assert_eq!(
+        memory
+            .facts
+            .iter()
+            .find(|f| f.is.text == "Is a baker")
+            .unwrap()
+            .since(),
+        told
+    );
+    let value = here.button("fact-over");
+    here.press("fact-over", &value);
+    assert_eq!(load(&mut here).past.len(), 1);
+    // What they want forgotten is gone, also from the past.
+    let value = load(&mut here).past[0].key.clone();
+    here.press("forget-fact", &value);
+    let memory = load(&mut here);
+    assert_eq!((memory.past.len(), memory.facts.len()), (0, 2));
+}
+
+#[test]
+fn an_old_fact_comes_along_when_they_talk_about_it() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let load = |here: &mut Place| crate::memory::Memory::load(&mut here.node, "p1").unwrap();
+    let first = load(&mut here);
+    for text in [
+        "Plays the cello",
+        "\u{e41}\u{e1e}\u{e49}\u{e01}\u{e38}\u{e49}\u{e07}",
+    ] {
+        first.learn(&mut here.node, text, "a").unwrap();
+    }
+    for n in 0..150 {
+        first
+            .learn(&mut here.node, &format!("Knows number {n}"), "a")
+            .unwrap();
+    }
+    let listed = |here: &Place| here.node.asked.last().unwrap().1["messages"][0].to_string();
+    here.press("say", "good morning");
+    let morning = listed(&here);
+    assert!(morning.contains("number 149") && !morning.contains("cello"));
+    here.answer(json!({"asks": ["talk"], "to_person": "Hi."}));
+    here.press("say", "I broke a string of my cello, it was not number 149");
+    let cello = listed(&here);
+    assert!(cello.contains("Plays the cello") && cello.contains("number 149"));
+
+    // While she thinks, one is forgotten: the names still mean what she read.
+    let names = crate::mind::chosen(&load(&mut here))
+        .iter()
+        .map(|f| f.is.text.clone())
+        .collect::<Vec<_>>();
+    let cello = names
+        .iter()
+        .position(|text| text == "Plays the cello")
+        .unwrap();
+    let gone = load(&mut here).facts.last().unwrap().key.clone();
+    here.press("forget-fact", &gone);
+    here.answer(
+        json!({"asks": ["remember"], "no_longer": [format!("F{}", cello + 1)], "to_person": "Oh."}),
+    );
+    let memory = load(&mut here);
+    assert!(here.page().contains("The newest 100 of 150"));
+    assert_eq!((memory.past.len(), memory.facts.len()), (1, 150));
+    assert_eq!(memory.past[0].is.text, "Plays the cello");
+    // In Thai, which has no spaces between words.
+    here.press("say", "\u{e27}\u{e31}\u{e19}\u{e19}\u{e35}\u{e49}\u{e41}\u{e1e}\u{e49}\u{e01}\u{e38}\u{e49}\u{e07}\u{e2d}\u{e35}\u{e01}");
+    assert!(listed(&here).contains("\u{e41}\u{e1e}\u{e49}\u{e01}"));
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub struct Thinking {
     history: usize,
     /// What was open to her when she asked.
     can: Vec<Can>,
+    /// The keys of the facts it was shown, in their order.
+    facts: Vec<String>,
     /// The model answered once already, with nothing readable.
     again: bool,
 }
@@ -49,7 +51,7 @@ pub struct Eve {
     pub running: BTreeSet<String>,
     /// The page as eefn has it.
     shown: Value,
-    zone: Box<dyn Zone>,
+    pub zone: Box<dyn Zone>,
     clock: fn() -> i64,
 }
 
@@ -180,8 +182,20 @@ impl Eve {
             }
             ("forget-fact", Some(person)) => {
                 let memory = Memory::load(eef, &person)?;
-                if let Some(fact) = memory.facts.iter().find(|fact| fact.key == value) {
+                let mut all = memory.facts.iter().chain(&memory.past);
+                if let Some(fact) = all.find(|fact| fact.key == value) {
                     memory.forget(eef, &fact.note)?;
+                }
+            }
+            ("fact-over" | "fact-true", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                let (from, over) = if name == "fact-over" {
+                    (&memory.facts, Some((self.clock)()))
+                } else {
+                    (&memory.past, None)
+                };
+                if let Some(fact) = from.iter().find(|fact| fact.key == value) {
+                    memory.over(eef, fact, over)?;
                 }
             }
             ("stop-routine", Some(person)) => {
@@ -434,7 +448,7 @@ impl Eve {
         } else {
             vec![]
         };
-        let question = mind::question(memory, &nodes, &can, &now, history);
+        let question = mind::question(memory, &nodes, &can, &now, history, &*self.zone);
         let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
             id,
@@ -442,6 +456,7 @@ impl Eve {
             key,
             history,
             can,
+            facts: mind::chosen(memory).iter().map(|f| f.key.clone()).collect(),
             again: false,
         });
         Ok(())
@@ -483,11 +498,17 @@ impl Eve {
             Ok(thought) => {
                 self.trouble = None;
                 // Small models like to say things twice.
-                let facts = thought.facts().iter().map(|text| text.trim());
+                let facts = thought.facts(&memory).iter().map(|text| text.trim());
                 for text in facts.collect::<BTreeSet<_>>() {
-                    memory.learn(eef, text)?;
+                    memory.learn(eef, text, &self.node)?;
                 }
-                let mut wishes = thought.wishes(&memory, &*self.zone, (self.clock)());
+                // Nothing is lost by this, so it needs no yes: the page shows
+                // it as the past and can take it back.
+                for fact in thought.over(&memory, &thinking.facts) {
+                    memory.over(eef, fact, Some((self.clock)()))?;
+                }
+                let mut wishes =
+                    thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
                 for wish in wishes {
                     let possible = match &wish {
@@ -506,7 +527,10 @@ impl Eve {
                 let tasks = thought.tasks(&thinking.can);
                 let mut say = thought.to_person.clone();
                 if tasks.is_empty() {
-                    if thought.wants_done() {
+                    // A question back is the right answer when something is
+                    // missing, such as where the file is.
+                    let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
+                    if thought.wants_done() && !asks {
                         self.miss(eef, "task", "the model chose something that is not open")?;
                         say = "I did nothing. Either that is turned off for me there, or I got \
                                it wrong. Which computer, and what exactly?"

@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 const VERSION: u32 = 1;
 const THREAD: u32 = 200;
 const KEPT: u32 = 200;
+/// What she knows is the last thing to run out: as many as eef gives at once.
+const FACTS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +43,21 @@ pub struct Fact {
     pub text: String,
     /// How sure it is that this came from the person: "claimed".
     pub from: String,
+    /// The node it was told on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
+    /// When it was told, for one that was written down again since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// When it stopped being true. It is kept: it is part of who they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_ms: Option<i64>,
+}
+
+impl Kept<Fact> {
+    pub fn since(&self) -> i64 {
+        self.is.since_ms.unwrap_or(self.at_ms)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -84,7 +101,10 @@ pub struct Memory {
     pub person: String,
     pub name: String,
     pub thread: Vec<Kept<Said>>,
+    /// What is true now, the newest last.
     pub facts: Vec<Kept<Fact>>,
+    /// What was true once, the one that ended last at the end.
+    pub past: Vec<Kept<Fact>>,
     pub routines: Vec<Kept<Routine>>,
     pub wishes: Vec<Kept<Wish>>,
     /// What she asked eef to do and has not heard the end of.
@@ -124,6 +144,16 @@ impl Memory {
             Ok::<_, String>(answer["data"].as_str().map(str::to_owned))
         };
         let (name, help) = (value("name")?.unwrap_or_default(), value("help")?);
+        let facts = notes::<Fact>(eef, person, "fact", FACTS)?;
+        let (mut facts, mut past): (Vec<_>, Vec<_>) = facts
+            .into_iter()
+            .partition(|fact| fact.is.over_ms.is_none());
+        facts.sort_by_key(Kept::since);
+        past.sort_by_key(|fact| fact.is.over_ms);
+        let mut value = |name: &str| {
+            let answer = eef.call("store.get", json!({"person": person, "name": name}))?;
+            Ok::<_, String>(answer["data"].as_str().map(str::to_owned))
+        };
         let manner = value("manner")?.filter(|manner| !manner.is_empty());
         Ok(Self {
             person: person.into(),
@@ -131,7 +161,8 @@ impl Memory {
             help,
             manner,
             thread: notes(eef, person, "said", THREAD)?,
-            facts: notes(eef, person, "fact", KEPT)?,
+            facts,
+            past,
             routines: notes(eef, person, "routine", KEPT)?,
             wishes: notes(eef, person, "wish", KEPT)?,
             jobs: notes(eef, person, "job", KEPT)?,
@@ -197,7 +228,22 @@ impl Memory {
         self.add(eef, "said", json!(said))
     }
 
-    pub fn learn(&self, eef: &mut dyn Eef, text: &str) -> Result<(), String> {
+    /// It is over since then, or true again. What is written stays written:
+    /// first the new note, then the old one goes.
+    pub fn over(
+        &self,
+        eef: &mut dyn Eef,
+        fact: &Kept<Fact>,
+        over_ms: Option<i64>,
+    ) -> Result<(), String> {
+        let mut is = fact.is.clone();
+        is.since_ms = Some(fact.since());
+        is.over_ms = over_ms;
+        self.add(eef, "fact", json!(is))?;
+        self.forget(eef, &fact.note)
+    }
+
+    pub fn learn(&self, eef: &mut dyn Eef, text: &str, node: &str) -> Result<(), String> {
         // Models like to repeat what they were told they know.
         let plain = |text: &str| {
             let letters = text.chars().filter(|c| c.is_alphanumeric());
@@ -225,6 +271,9 @@ impl Memory {
             v: VERSION,
             text: text.into(),
             from: "claimed".into(),
+            node: node.into(),
+            since_ms: None,
+            over_ms: None,
         };
         self.add(eef, "fact", json!(fact)).map(drop)
     }
