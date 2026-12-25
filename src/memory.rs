@@ -113,6 +113,8 @@ pub struct Memory {
     pub help: Option<String>,
     /// How the person wants her to be with them, in their own words.
     pub manner: Option<String>,
+    /// What she picked up from how they write.
+    pub habits: crate::habits::Habits,
 }
 
 fn notes<T: for<'a> Deserialize<'a>>(
@@ -155,11 +157,15 @@ impl Memory {
             Ok::<_, String>(answer["data"].as_str().map(str::to_owned))
         };
         let manner = value("manner")?.filter(|manner| !manner.is_empty());
+        let habits = eef.call("store.get", json!({"person": person, "name": "habits"}))?;
+        // Those of a newer eve that this one cannot read count as none.
+        let habits = serde_json::from_value(habits["data"].clone()).unwrap_or_default();
         Ok(Self {
             person: person.into(),
             name,
             help,
             manner,
+            habits,
             thread: notes(eef, person, "said", THREAD)?,
             facts,
             past,

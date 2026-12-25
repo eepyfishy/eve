@@ -940,6 +940,47 @@ fn how_she_is_with_someone_is_theirs_alone() {
 }
 
 #[test]
+fn she_picks_up_how_someone_writes_and_stops_when_told() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let asked = |here: &Place| here.node.asked.last().unwrap().1.to_string();
+    for _ in 0..29 {
+        here.press("say", "idk maybe later :3");
+        here.answer(reply("Sure."));
+    }
+    assert!(!here.page().contains("I picked it up"), "too early to say");
+    assert!(!asked(&here).contains("picked this up"));
+    // One thing after the other, and each is said.
+    here.press("say", "idk maybe later :3");
+    here.answer(reply("Sure."));
+    assert!(here.page().contains("I write casually") && !here.page().contains("I keep it short"));
+    assert!(asked(&here).contains("Write casually like them"));
+    for _ in 0..2 {
+        here.press("say", "idk maybe later :3");
+        here.answer(reply("Sure."));
+    }
+    assert!(here.page().contains("I keep it short") && here.page().contains("I write :3"));
+    here.check();
+
+    here.press("not-that", "face");
+    here.press("say", "idk maybe later :3");
+    assert!(!asked(&here).contains("end with :3") && !here.page().contains("I write :3"));
+    here.answer(reply("Sure."));
+    here.press("that-again", "");
+    here.press("say", "idk maybe later :3");
+    assert!(asked(&here).contains("end with :3"));
+    here.answer(reply("Sure."));
+
+    // Someone else has their own.
+    here.press("not-me", "");
+    here.press("someone-new", "");
+    here.press("call-me", "Noa");
+    here.press("say", "Good morning.");
+    assert!(!asked(&here).contains("picked this up") && !here.page().contains("I picked it up"));
+}
+
+#[test]
 fn several_things_are_one_job_and_each_has_its_end() {
     let shared = Rc::default();
     let mut here = doing(&shared);

@@ -4,6 +4,7 @@
 mod clock;
 mod eef;
 mod eve;
+mod habits;
 mod memory;
 mod mind;
 mod page;

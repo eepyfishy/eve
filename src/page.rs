@@ -240,6 +240,18 @@ pub fn person(
             "buttons": [button("manner", "Take it back", "", "remove")]}]}),
         );
     }
+    if !memory.habits.has.is_empty() {
+        let items = memory.habits.has.iter().map(|habit| {
+            let (does, why) = habit.words();
+            json!({"id": habit.name(), "title": does, "text": format!("{why} I picked it up."),
+                "buttons": [button("not-that", "Don't", habit.name(), "remove")]})
+        });
+        blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+    }
+    if !memory.habits.no.is_empty() {
+        blocks.push(json!({"type": "buttons", "buttons": [
+            button("that-again", "Pick up my habits again", "", "plain")]}));
+    }
     blocks.push(json!({"type": "ask", "name": "manner",
         "label": "In your own words, such as: tease me more, or keep it short", "button": "Be like that"}));
     blocks.push(json!({"type": "heading", "text": "What I'm doing"}));

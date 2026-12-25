@@ -575,14 +575,25 @@ fn the_letters_of_a_message_are_known() {
     }
 }
 
-/// How this person wants her to be, in their own words.
+/// What she picked up from them, then how they want her to be, in their own
+/// words: those come last and win.
 fn manner(memory: &Memory) -> String {
-    let Some(manner) = &memory.manner else {
-        return String::new();
-    };
     let name = &memory.name;
+    let mut picked = String::new();
+    if !memory.habits.has.is_empty() {
+        let how = memory.habits.has.iter().map(|habit| habit.how());
+        picked = format!(
+            "\n\nYou have known {name} for a while now and picked this up from them. In to_person \
+             it goes before how you talk above, except when they are sad or in trouble; names, \
+             times, figures and paths stay exact. {}",
+            how.collect::<Vec<_>>().join(" ")
+        );
+    }
+    let Some(manner) = &memory.manner else {
+        return picked;
+    };
     format!(
-        "\n\n{name} told you how to be with them. In to_person this goes before what is said above \
+        "{picked}\n\n{name} told you how to be with them. In to_person this goes before what is said above \
          about your character, how you talk and how you sound. It never changes what is true, what \
          you may do or which parts you fill in, and names, times, figures and paths stay exact:\n{manner}"
     )

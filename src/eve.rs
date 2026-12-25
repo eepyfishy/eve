@@ -6,7 +6,7 @@ use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Wish};
 use crate::tasks::{self, Can, Job, Task};
 use crate::watch::{KINDS, Watch};
-use crate::{mind, page};
+use crate::{habits, mind, page};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -167,8 +167,31 @@ impl Eve {
                 let key = memory.say(eef, By::Person, value, &self.node, false)?;
                 self.told.insert(key);
                 self.trouble = None;
-                let memory = Memory::load(eef, &person)?;
+                let mut memory = Memory::load(eef, &person)?;
+                if let Some(habits) = habits::after(&memory) {
+                    memory.set(eef, "habits", json!(habits))?;
+                    memory.habits = habits;
+                }
                 self.think(eef, &memory)?;
+            }
+            ("not-that" | "that-again", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                let mut habits = memory.habits.clone();
+                if name == "not-that" {
+                    let is = habits
+                        .has
+                        .iter()
+                        .find(|habit| habit.name() == value)
+                        .cloned();
+                    if let Some(habit) = is {
+                        habits.has.remove(&habit);
+                        habits.no.insert(value.into());
+                    }
+                } else {
+                    // It comes back by itself when they still do it.
+                    habits.no.clear();
+                }
+                memory.set(eef, "habits", json!(habits))?;
             }
             ("again", Some(person)) => {
                 self.trouble = None;

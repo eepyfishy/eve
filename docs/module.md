@@ -34,6 +34,7 @@ Needs eef 0.5.0-alpha.19 or newer.
 | --- | --- |
 | `src/eve.rs` | what she does when something happens |
 | `src/memory.rs` | what she keeps for a person |
+| `src/habits.rs` | what she picks up from how a person writes |
 | `src/mind.rs` | what she asks a model, and what she makes of the answer |
 | `src/clock.rs` | local time and routines |
 | `src/tasks.rs` | what she can ask eef to do, and how she tells the end |
@@ -51,6 +52,11 @@ her own when you ask, and in correct grammar. Anything beyond that comes from yo
 you** on her page you say in your own words how she should be, such as "tease me more" or "keep it
 short", and you can take it back there. It is kept with what she knows about you, counts for you alone,
 and changes only how she talks: not what is true, and not what she may do.
+
+From about 30 messages on she also picks up how you write, one thing at a time (0.4.0): in lower case, short or
+at length, a face you use a lot, joking more when you laugh a lot. That is counted, no model judges you. Each is
+listed there with a **Don't** button, and she drops one by herself when you stop doing it. Your own words win over
+all of it, and none of it counts when you are sad or in trouble.
 
 ## What she knows about you
 
