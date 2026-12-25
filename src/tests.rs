@@ -433,13 +433,19 @@ fn what_a_model_gets_wrong_does_no_harm() {
     let mut here = Place::new("desk", ALL, &shared);
     here.press("call-me", "Mika");
     here.press("say", "hello");
-    let id = here.node.asked[0].0;
-    here.hear(json!({"id": id, "result": {"text": "{\"to_person\": \"Hel", "complete": false}}));
+    // Nothing readable: she asks once more by herself, not for ever.
+    for (at, text) in ["", "{\"to_person\": \"Hel"].into_iter().enumerate() {
+        assert_eq!(here.node.asked.len(), at + 1);
+        assert!(!here.page().contains("Try again"));
+        let id = here.node.asked[at].0;
+        here.hear(json!({"id": id, "result": {"text": text, "complete": false}}));
+    }
+    assert_eq!(here.node.asked.len(), 2);
     assert!(here.page().contains("cut off") && here.page().contains("Try again"));
     here.press("again", "");
-    let id = here.node.asked[1].0;
+    let id = here.node.asked[2].0;
     here.hear(json!({"id": id, "error": "the request exceeds the available context size"}));
-    assert_eq!(here.node.asked.len(), 3, "once more with less");
+    assert_eq!(here.node.asked.len(), 4, "once more with less");
     here.hear(json!({"id": 99, "result": {}}));
     let mut thought = reply("ok");
     thought["forget"] = json!(["F0", "F1", "R1", "x"]);

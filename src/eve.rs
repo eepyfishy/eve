@@ -26,6 +26,8 @@ pub struct Thinking {
     history: usize,
     /// What was open to her when she asked.
     can: Vec<Can>,
+    /// The model answered once already, with nothing readable.
+    again: bool,
 }
 
 pub struct Eve {
@@ -440,6 +442,7 @@ impl Eve {
             key,
             history,
             can,
+            again: false,
         });
         Ok(())
     }
@@ -473,7 +476,9 @@ impl Eve {
             // thinks about all of it.
             return self.think(eef, &memory);
         }
-        let result = answer(line).and_then(|result| mind::understand(&result));
+        let result = answer(line);
+        let answered = result.is_ok();
+        let result = result.and_then(|result| mind::understand(&result));
         match result {
             Ok(thought) => {
                 self.trouble = None;
@@ -521,6 +526,14 @@ impl Eve {
                 // Too much for a small model: once more with less of it.
                 if why.contains("context") && thinking.history > mind::HISTORY / 4 {
                     return self.begin(eef, &memory, thinking.key, thinking.history / 3);
+                }
+                // A small model sometimes says nothing readable: ask it again.
+                if answered && !thinking.again {
+                    self.begin(eef, &memory, thinking.key, thinking.history)?;
+                    if let Some(thinking) = &mut self.thinking {
+                        thinking.again = true;
+                    }
+                    return Ok(());
                 }
                 self.ask_others(eef, &memory, &thinking.key, &why)
             }

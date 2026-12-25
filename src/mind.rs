@@ -292,10 +292,70 @@ get there?\"
 \"I finally fixed that bug\" - \"Nice, that one took a while. What was it in the end?\"
 \"I failed the exam and I feel awful\" - \"That hurts. I'm sorry. I'm here if you want to talk.\"";
 
-/// The last words, because small models follow those best.
-const TONGUE: &str = "\
-Write to_person in the same language as their newest message, and only in that one. The language of \
-everything else here, and of older messages, does not matter.";
+/// The letters a text is mostly written in, when they are not Latin.
+fn letters(text: &str) -> Option<&'static str> {
+    let of = |c: char| match c as u32 {
+        0x0370..=0x03ff => Some("Greek"),
+        0x0400..=0x052f => Some("Cyrillic"),
+        0x0590..=0x05ff => Some("Hebrew"),
+        0x0600..=0x077f => Some("Arabic"),
+        0x0900..=0x097f => Some("Devanagari"),
+        0x0980..=0x09ff => Some("Bengali"),
+        0x0b80..=0x0bff => Some("Tamil"),
+        0x0e00..=0x0e7f => Some("Thai"),
+        0x3040..=0x30ff => Some("Japanese"),
+        0x4e00..=0x9fff => Some("Chinese"),
+        0x1100..=0x11ff | 0xac00..=0xd7af => Some("Korean"),
+        _ => None,
+    };
+    let found = text.chars().filter_map(of).collect::<Vec<_>>();
+    let latin = text.chars().filter(char::is_ascii_alphabetic).count();
+    // Names of apps and nodes stay Latin in any language.
+    if found.is_empty() || latin > found.len() * 3 {
+        return None;
+    }
+    // Japanese mixes its own letters with Chinese ones.
+    if found.contains(&"Japanese") {
+        return Some("Japanese");
+    }
+    let count = |name: &str| found.iter().filter(|other| **other == name).count();
+    found.iter().copied().max_by_key(|name| count(name))
+}
+
+/// The last words, because small models follow those best. Their message is
+/// not repeated here: a small model then says it back to them.
+fn tongue(memory: &Memory) -> String {
+    let newest = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+    let letters = newest
+        .and_then(|said| letters(&said.is.text))
+        .map(|name| format!(" It is written in {name} letters, so to_person is too."))
+        .unwrap_or_default();
+    format!(
+        "Write to_person in the same language as their newest message, and only in that one.{letters} \
+         The language of everything else here, and of older messages, does not matter."
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn the_letters_of_a_message_are_known() {
+    for (text, is) in [
+        ("windows or linux?", None),
+        ("ich räum morgen auf", None),
+        ("แมวหรือหมา", Some("Thai")),
+        ("ปิด chrome บน ideapad ให้หน่อย", Some("Thai")),
+        ("猫と犬どっち", Some("Japanese")),
+        ("你好吗", Some("Chinese")),
+        ("привет", Some("Cyrillic")),
+        (
+            "what does สวัสดี mean in english please, someone said it",
+            None,
+        ),
+        ("", None),
+    ] {
+        assert_eq!(letters(text), is, "{text}");
+    }
+}
 
 /// How this person wants her to be, in their own words.
 fn manner(memory: &Memory) -> String {
@@ -429,7 +489,8 @@ pub fn question(
          have one ongoing conversation with them, which you remember. \
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
-         {HOW}\n{doing}\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.\n\n{WHO}{manner}\n\n{TONGUE}",
+         {HOW}\n{doing}\nWhat you know about them:\n{facts}\nTheir routines:\n{routines}\n{nodes}It is now {now}.\n\n{WHO}{manner}\n\n{tongue}",
+        tongue = tongue(memory),
         manner = manner(memory),
         limits = if can.is_empty() {
             "You cannot do anything else yet: not search the web, open programs, read files or \
