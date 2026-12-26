@@ -321,6 +321,10 @@ pub fn device(shown: &Value, kind: &str, text: &str) -> Named {
     let here = &shown["devices"][kind];
     let found = here["found"].as_array().into_iter().flatten();
     let found = found.filter_map(Value::as_str).collect::<Vec<_>>();
+    if let Some(why) = here["why_not"].as_str() {
+        let why = why.trim_end_matches('.');
+        return Named::Unclear(format!("I can't see which {kind}s there are: {why}."));
+    }
     if found.is_empty() {
         return Named::Unclear(format!("I don't find a {kind} here."));
     }
@@ -415,5 +419,8 @@ mod tests {
         assert_eq!(this("use the lumix one"), "LUMIX Webcam Software");
         assert!(this("use the webcam").starts_with("Which camera? I find: Iriun"));
         assert!(this("iriun or lumix").starts_with("Which camera?"));
+        let off = json!({"devices": {"camera": {"why_not": "turn on the camera first"}}});
+        assert!(matches!(device(&off, "camera", "lumix"),
+            Named::Unclear(say) if say.contains("turn on the camera first")));
     }
 }

@@ -1395,6 +1395,18 @@ fn a_direct_ask_changes_just_that() {
 }
 
 #[test]
+fn a_guest_changes_settings_too() {
+    let shared = Rc::default();
+    let mut here = Place::new("a", &["models", "settings"], &shared);
+    here.node.settings = json!({"permissions": {"camera": {"on": false, "may_turn_on": true}},
+        "commands": {}});
+    here.press("call-me", "Mika");
+    here.press("say", "turn on the camera");
+    here.answer(task("turn_on", "N1", "", "the camera"));
+    assert_eq!(here.node.changed.len(), 1);
+}
+
+#[test]
 fn what_they_asked_for_may_need_a_change() {
     let shared = Rc::default();
     let mut here = changing(&shared);

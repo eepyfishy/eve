@@ -167,9 +167,9 @@ pub fn with_changes(
     names: &[(String, String, String)],
     here: &str,
 ) {
-    let Some((_, name, _)) = names.iter().find(|(id, ..)| id == here) else {
-        return;
-    };
+    // A guest in someone's network does not see how the nodes are.
+    let name = names.iter().find(|(id, ..)| id == here);
+    let name = name.map_or("this computer", |(_, name, _)| name.as_str());
     if !settings["permissions"].is_object() {
         return;
     }
@@ -193,7 +193,7 @@ pub fn with_changes(
         }
         None => can.push(Can {
             node: here.into(),
-            name: name.clone(),
+            name: name.into(),
             tasks: more,
         }),
     }
