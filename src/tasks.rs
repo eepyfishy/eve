@@ -20,9 +20,12 @@ pub enum Do {
     OpenApp,
     MarkInUse,
     MarkFree,
+    LookAtScreen,
+    LookThroughCamera,
+    Listen,
 }
 
-pub const ALL: [Do; 7] = [
+pub const ALL: [Do; 10] = [
     Do::ShowNotice,
     Do::ListFolder,
     Do::ReadFile,
@@ -30,6 +33,9 @@ pub const ALL: [Do; 7] = [
     Do::OpenApp,
     Do::MarkInUse,
     Do::MarkFree,
+    Do::LookAtScreen,
+    Do::LookThroughCamera,
+    Do::Listen,
 ];
 
 impl Do {
@@ -42,6 +48,9 @@ impl Do {
             Do::OpenApp => "open_app",
             Do::MarkInUse => "mark_in_use",
             Do::MarkFree => "mark_free",
+            Do::LookAtScreen => "look_at_screen",
+            Do::LookThroughCamera => "look_through_camera",
+            Do::Listen => "listen",
         }
     }
     /// eef's name for it, in the lists of what eve may do.
@@ -52,6 +61,18 @@ impl Do {
             Do::WriteFile => "filesystem.write",
             Do::OpenApp => "application.control",
             Do::MarkInUse | Do::MarkFree => "node.busy",
+            Do::LookAtScreen => "screen.capture",
+            Do::LookThroughCamera => "camera.capture",
+            Do::Listen => "audio.capture",
+        }
+    }
+    /// What eefn lets the model see or hear, when it is that and no job.
+    pub fn sense(self) -> Option<&'static str> {
+        match self {
+            Do::LookAtScreen => Some("screen"),
+            Do::LookThroughCamera => Some("camera"),
+            Do::Listen => Some("microphone"),
+            _ => None,
         }
     }
     fn needs_path(self) -> bool {
@@ -77,11 +98,20 @@ pub struct Can {
 }
 
 /// From eef's answer about what is open; `names` of the nodes she sees.
-pub fn open(answer: &Value, names: &[(String, String, String)]) -> Vec<Can> {
+pub fn open(answer: &Value, names: &[(String, String, String)], here: &str) -> Vec<Can> {
     let nodes = answer["nodes"].as_array().into_iter().flatten();
     let known = nodes.filter_map(|open| {
         let (node, name, _) = names.iter().find(|(id, ..)| open["node"] == **id)?;
-        let has = |task: &Do| open["commands"].get(task.command()).is_some();
+        let has = |task: &Do| {
+            let how = &open["commands"][task.command()];
+            // Seeing and hearing is only for the PC she runs on, and nobody is
+            // asked in between.
+            if task.sense().is_some() {
+                *how == "allow" && *node == here
+            } else {
+                !how.is_null()
+            }
+        };
         let tasks = ALL.into_iter().filter(has).collect::<Vec<_>>();
         (!tasks.is_empty()).then(|| Can {
             node: node.clone(),
@@ -174,12 +204,17 @@ impl Task {
             Do::OpenApp => "Open an app",
             Do::MarkInUse => "Keep eef's work away",
             Do::MarkFree => "Let eef's work back in",
+            Do::LookAtScreen => "Look at the screen",
+            Do::LookThroughCamera => "Look through the camera",
+            Do::Listen => "Listen",
         };
         format!("{what} on {}", self.on)
     }
 
     fn part(&self, at: usize) -> Value {
         let (capability, action, params) = match self.what {
+            // Never a job: the picture or sound would be in eef's history.
+            Do::LookAtScreen | Do::LookThroughCamera | Do::Listen => ("", "", json!({})),
             // eef takes one line of at most 200 bytes as a title.
             Do::ShowNotice => (
                 "notify.show",
@@ -259,6 +294,7 @@ impl Task {
             Do::OpenApp => (format!("I opened {path} on {on}."), None),
             Do::MarkInUse => (format!("eef keeps its work away from {on}."), None),
             Do::MarkFree => (format!("eef may use {on} again."), None),
+            Do::LookAtScreen | Do::LookThroughCamera | Do::Listen => (String::new(), None),
         }
     }
 }

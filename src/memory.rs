@@ -241,6 +241,25 @@ impl Memory {
         self.add(eef, "said", json!(said))
     }
 
+    /// Her answer, with what a model may know of it later.
+    pub fn answer(
+        &self,
+        eef: &mut dyn Eef,
+        text: &str,
+        brief: Option<String>,
+        node: &str,
+    ) -> Result<String, String> {
+        let said = Said {
+            v: VERSION,
+            by: By::Eve,
+            text: text.trim().into(),
+            node: node.into(),
+            tell: false,
+            brief,
+        };
+        self.add(eef, "said", json!(said))
+    }
+
     /// How something she was asked to do ended.
     pub fn report(
         &self,

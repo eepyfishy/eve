@@ -4,7 +4,7 @@
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Reminded, Wish};
-use crate::tasks::{self, Can, Job, Task};
+use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
 use crate::{habits, mind, page};
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ pub struct Thinking {
     facts: Vec<String>,
     /// The model answered once already, with nothing readable.
     again: bool,
+    /// The model is looking or listening for her.
+    sense: Option<Do>,
 }
 
 pub struct Eve {
@@ -601,7 +603,7 @@ impl Eve {
         let can = if self.uses.contains("jobs") {
             // Not knowing it only means that she cannot offer it now.
             let open = eef.call("job.commands", json!({})).unwrap_or_default();
-            tasks::open(&open, &nodes)
+            tasks::open(&open, &nodes, &self.node)
         } else {
             vec![]
         };
@@ -624,7 +626,87 @@ impl Eve {
             can,
             facts: mind::chosen(memory).iter().map(|f| f.key.clone()).collect(),
             again: false,
+            sense: None,
         });
+        Ok(())
+    }
+
+    /// Let the model see or hear. Only the model does: eefn gives her its
+    /// words and never the picture or the sound.
+    fn sense(
+        &mut self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        what: Do,
+        key: String,
+    ) -> Result<(), String> {
+        if what == Do::Listen {
+            // They have to know when to speak.
+            let say = "I'm listening. Go ahead.";
+            let key = memory.say(eef, By::Eve, say, &self.node, false)?;
+            self.told.insert(key);
+        }
+        let id = eef.begin("model.run", mind::sense(memory, what))?;
+        self.thinking = Some(Thinking {
+            id,
+            person: memory.person.clone(),
+            key,
+            history: mind::HISTORY,
+            can: vec![],
+            facts: vec![],
+            again: false,
+            sense: Some(what),
+        });
+        Ok(())
+    }
+
+    fn sensed(
+        &mut self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        what: Do,
+        line: &Value,
+    ) -> Result<(), String> {
+        let answer = answer(line).and_then(|answer| {
+            if answer["busy"] == true {
+                return Err("this PC is in use right now".into());
+            }
+            Ok(answer["text"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned())
+        });
+        let mut brief = None;
+        let say = match answer {
+            Ok(words) if what == Do::Listen => match mind::heard(&words) {
+                // As if they had written it, so they see what she understood.
+                Some(words) => {
+                    let key = memory.say(eef, By::Person, words, &self.node, false)?;
+                    self.told.insert(key);
+                    let memory = Memory::load(eef, &memory.person)?;
+                    return self.think(eef, &memory);
+                }
+                None => "I didn't hear any words.".into(),
+            },
+            Ok(words) if !words.is_empty() => {
+                // Whoever wrote what is on a screen is not the person, so no
+                // later question to a model has it.
+                let at = match what {
+                    Do::LookAtScreen => "your screen",
+                    _ => "the picture of your camera",
+                };
+                brief = Some(format!("I looked at {at} and told you what I saw."));
+                words
+            }
+            Ok(_) => "I looked, but I can't say what I see. Ask me again?".into(),
+            Err(why) => {
+                self.miss(eef, "sense", &why);
+                format!("That didn't work: {}.", why.trim_end_matches('.'))
+            }
+        };
+        let key = memory.answer(eef, &say, brief, &self.node)?;
+        self.told.insert(key);
         Ok(())
     }
 
@@ -652,6 +734,12 @@ impl Eve {
             return Ok(());
         }
         let memory = Memory::load(eef, &thinking.person)?;
+        if let Some(what) = thinking.sense
+            && (what == Do::Listen
+                || memory.unanswered().map(|last| &last.key) == Some(&thinking.key))
+        {
+            return self.sensed(eef, &memory, what, line);
+        }
         if memory.unanswered().map(|last| &last.key) != Some(&thinking.key) {
             // Another node was faster, or they wrote more meanwhile: then she
             // thinks about all of it.
@@ -714,7 +802,14 @@ impl Eve {
                         self.miss(eef, "routine", "the model gave a time that does not exist");
                     }
                 }
-                let tasks = thought.tasks(&thinking.can, &memory);
+                let mut tasks = thought.tasks(&thinking.can, &memory);
+                // A small model often adds more to it, which nobody asked for.
+                match tasks.first().map(|task| task.what) {
+                    Some(what) if what.sense().is_some() && !asked => {
+                        return self.sense(eef, &memory, what, thinking.key);
+                    }
+                    _ => tasks.retain(|task| task.what.sense().is_none()),
+                }
                 let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
                 if !times.is_empty() {
                     say = format!("{say} ({})", times.join(", "));
