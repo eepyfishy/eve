@@ -981,6 +981,21 @@ fn she_picks_up_how_someone_writes_and_stops_when_told() {
 }
 
 #[test]
+fn a_model_that_is_needed_elsewhere_is_said_and_can_be_asked_again() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "hi");
+    let (id, _) = here.node.asked.last().unwrap();
+    here.hear(json!({"id": id, "result": {"busy": true}}));
+    assert!(here.page().contains("in use right now") && here.page().contains("Try again"));
+    assert!(!here.page().contains("What didn't work lately"));
+    here.press("again", "");
+    here.answer(reply("Hi."));
+    assert!(here.page().contains("\"Hi.\"") && !here.page().contains("in use right now"));
+}
+
+#[test]
 fn several_things_are_one_job_and_each_has_its_end() {
     let shared = Rc::default();
     let mut here = doing(&shared);

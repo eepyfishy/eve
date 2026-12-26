@@ -586,6 +586,11 @@ impl Eve {
             return self.think(eef, &memory);
         }
         let result = answer(line);
+        if result.as_ref().is_ok_and(|result| result["busy"] == true) {
+            // Another person's PC thinks for her here, and they need it.
+            let why = "the PC I think on is in use right now, such as for a game";
+            return self.ask_others(eef, &memory, &thinking.key, why);
+        }
         let answered = result.is_ok();
         let result = result.and_then(|result| mind::understand(&result));
         match result {
