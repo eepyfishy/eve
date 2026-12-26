@@ -91,6 +91,15 @@ pub enum Wish {
     },
 }
 
+/// The reminder she gave last, for when they answer "later".
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Reminded {
+    /// The entry in the thread.
+    pub key: String,
+    pub title: String,
+    pub say: String,
+}
+
 /// A note with what the store knows about it.
 #[derive(Clone, Debug)]
 pub struct Kept<T> {
@@ -129,6 +138,7 @@ pub struct Memory {
     pub manner: Option<String>,
     /// What she picked up from how they write.
     pub habits: crate::habits::Habits,
+    pub reminded: Option<Reminded>,
 }
 
 fn notes<T: for<'a> Deserialize<'a>>(
@@ -174,12 +184,14 @@ impl Memory {
         let habits = eef.call("store.get", json!({"person": person, "name": "habits"}))?;
         // Those of a newer eve that this one cannot read count as none.
         let habits = serde_json::from_value(habits["data"].clone()).unwrap_or_default();
+        let reminded = eef.call("store.get", json!({"person": person, "name": "reminded"}))?;
         Ok(Self {
             person: person.into(),
             name,
             help,
             manner,
             habits,
+            reminded: serde_json::from_value(reminded["data"].clone()).ok(),
             thread: notes(eef, person, "said", THREAD)?,
             facts,
             past,
@@ -320,6 +332,18 @@ impl Memory {
         self.wishes
             .iter()
             .filter(move |wish| hers && wish.at_ms >= since)
+    }
+
+    /// The reminder their newest message comes right after.
+    pub fn just_reminded(&self) -> Option<&Reminded> {
+        let reminded = self.reminded.as_ref()?;
+        let newest = self
+            .thread
+            .iter()
+            .rposition(|said| said.is.by == By::Person)?;
+        let before = self.thread.get(newest.checked_sub(1)?)?;
+        let soon = self.thread[newest].at_ms - before.at_ms < 60 * crate::clock::MINUTE;
+        (soon && before.key == reminded.key).then_some(reminded)
     }
 
     /// The person's last words, when nobody has answered them.

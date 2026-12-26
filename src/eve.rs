@@ -3,7 +3,7 @@
 //! remembered something, a model answered.
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
-use crate::memory::{By, Kept, Memory, Wish};
+use crate::memory::{By, Kept, Memory, Reminded, Wish};
 use crate::tasks::{self, Can, Job, Task};
 use crate::watch::{KINDS, Watch};
 use crate::{habits, mind, page};
@@ -396,6 +396,11 @@ impl Eve {
             routine.is.say.clone()
         };
         let kept = memory.say(eef, By::Eve, &say, &self.node, true);
+        if let Ok(key) = &kept {
+            let (title, say) = (routine.is.title.clone(), routine.is.say.clone());
+            let key = key.clone();
+            memory.set(eef, "reminded", json!(Reminded { key, title, say }))?;
+        }
         self.kept(eef, kept);
         self.tell(eef, person, &say)
     }
@@ -677,6 +682,7 @@ impl Eve {
                 let mut wishes =
                     thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
+                let (mut later, asked) = (None, !wishes.is_empty());
                 for wish in wishes {
                     let possible = match &wish {
                         Wish::Routine { routine } => {
@@ -685,7 +691,19 @@ impl Eve {
                         }
                         _ => true,
                     };
-                    if possible {
+                    let once =
+                        matches!(&wish, Wish::Routine { routine } if !routine.when.repeats());
+                    if possible && once && memory.just_reminded().is_some() {
+                        // They said yes to this one before; it only moves.
+                        let (note, key, at_ms) = (Value::Null, String::new(), 0);
+                        let wish = Kept {
+                            note,
+                            key,
+                            at_ms,
+                            is: wish,
+                        };
+                        later = Some(self.grant(eef, &memory, &wish)?);
+                    } else if possible {
                         memory.wish(eef, wish)?;
                     } else {
                         self.miss(eef, "routine", "the model gave a time that does not exist");
@@ -693,6 +711,12 @@ impl Eve {
                 }
                 let tasks = thought.tasks(&thinking.can, &memory);
                 let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
+                if let Some(later) = later {
+                    say = later;
+                } else if !asked && thought.stops_nothing(&memory) {
+                    // Her question would have nothing behind it.
+                    say = "There is nothing to stop: you have no routines now.".into();
+                }
                 if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.

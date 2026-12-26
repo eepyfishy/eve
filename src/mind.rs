@@ -359,6 +359,11 @@ impl Thought {
         meant(memory, listed, &self.no_longer)
     }
 
+    /// Whether it only wants to stop a routine while there is none.
+    pub fn stops_nothing(&self, memory: &Memory) -> bool {
+        self.asks == [Asks::StopRoutine] && memory.routines.is_empty()
+    }
+
     /// Whether the model says that it chose something to do.
     pub fn wants_done(&self, memory: &Memory) -> bool {
         self.asks.contains(&Asks::Do)
@@ -875,6 +880,20 @@ fn doing(can: &[Can], (here, home): (&str, Option<&str>)) -> String {
     )
 }
 
+/// What "later" is about, right after a reminder.
+fn reminded(memory: &Memory) -> String {
+    let Some(it) = memory.just_reminded() else {
+        return String::new();
+    };
+    let (title, say) = (json!(it.title), json!(it.say));
+    format!(
+        "\n\nRight before their newest message you reminded them of this, and it is over by itself, so \
+         there is nothing to stop. If they put it off, such as \"later\", \"not now\" or \"in an hour\", asks is \
+         [\"remind_once\"] and routines has it once more, with title {title} and say {say}: at the \
+         time they name, or else in_minutes is 10. If they know or did it, asks is [\"talk\"]."
+    )
+}
+
 /// The question to a model about the newest thing the person wrote.
 pub fn question(
     memory: &Memory,
@@ -900,7 +919,8 @@ pub fn question(
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
          {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}. When they \
-         mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.\n\n{WHO}{manner}\n\n{tongue}",
+         mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.\n\n{WHO}{manner}{reminded}\n\n{tongue}",
+        reminded = reminded(memory),
         tongue = tongue(memory),
         manner = manner(memory),
         limits = if can.is_empty() {

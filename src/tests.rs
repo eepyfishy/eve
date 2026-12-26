@@ -1183,3 +1183,39 @@ fn only_a_plain_yes_or_no_is_one() {
         assert_eq!(yes_or_no(other), None, "{other}");
     }
 }
+
+#[test]
+fn later_moves_a_reminder_and_needs_no_yes() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let remind = |minutes: i64| {
+        json!({"asks": ["remind_once"], "to_person": "Right?",
+        "routines": [{"at": "00:00", "in_minutes": minutes, "on_date": "", "on_days": [],
+            "say": "Time to drink water.", "title": "Drink water"}]})
+    };
+    here.press("say", "remind me in 2 minutes to drink water");
+    here.answer(remind(2));
+    here.press("say", "yes");
+    let ((person, name), at) = shared.borrow_mut().wakes.pop_first().unwrap();
+    NOW.set(at);
+    here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
+    here.press("say", "later");
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(question.contains("Right before their newest message you reminded them"));
+    here.answer(remind(10));
+    assert!(!here.page().contains("Waiting for your yes"));
+    assert_eq!(shared.borrow().wakes.len(), 1);
+
+    // Only right after it; and what is over cannot be stopped.
+    here.press("say", "never mind");
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(!question.contains("Right before their newest message you reminded them"));
+    here.answer(reply("Okay."));
+    let stop = here.button("stop-routine");
+    here.press("stop-routine", &stop);
+    here.press("say", "stop the water thing");
+    here.answer(json!({"asks": ["stop_routine"], "to_person": "Stop the water reminder?"}));
+    assert!(here.page().contains("There is nothing to stop"));
+    assert!(!here.page().contains("Stop the water reminder?"));
+    here.check();
+}
