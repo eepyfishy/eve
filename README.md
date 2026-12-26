@@ -2,7 +2,7 @@
 
 **An agentic assistant designed to work across devices, powered by [eef](https://github.com/eepyfishy/eef).**
 
-> **Status:** Early. A first eve is here as a [module for eef](docs/module.md): one ongoing conversation per person, memories you can see and remove, and routines that start only after your yes. She can also tell you how your own nodes are and warn you once about what matters. Version 0.2.0 has been tried for real inside an installed eef test build (0.5.0-alpha.18), on one computer with two connected nodes. There is no release or installer yet. The rest of this page describes the intended assistant.
+> **Status:** Early. A first eve is here as a [module for eef](docs/module.md): one ongoing conversation per person, memories you can see and remove, and routines that start only after your yes. She can also tell you how your own nodes are and warn you once about what matters. She picks up how you like her to write, and you can see and undo that. She runs inside the eef 0.5 test builds and has been tried for real on one computer with two connected nodes. A test installer for friends, with the eef node and eve in one file, is attached to the newest [eef test build](https://github.com/eepyfishy/eef/releases); it needs an invite from someone whose PC has a model, and that PC can read what is written to her. There is no stable release yet. The rest of this page describes the intended assistant.
 
 ## What is eve?
 
@@ -65,7 +65,7 @@ This is the target experience; availability of each step depends on the current 
 
 ## Availability
 
-There is no released eve yet. The code in `src/` builds with Rust on Windows (`cargo test`, `cargo build --release`) and needs a test version of eef 0.5; see [the module page](docs/module.md). For eef and eefn setup, use the [eef user guide](https://github.com/eepyfishy/eef/blob/main/docs/USER_GUIDE.md). Installing eef or eefn does not install eve.
+There is no stable release of eve yet, only test versions. The code in `src/` builds with Rust on Windows (`cargo test`, `cargo build --release`) and needs a test version of eef 0.5; see [the module page](docs/module.md). For eef and eefn setup, use the [eef user guide](https://github.com/eepyfishy/eef/blob/main/docs/USER_GUIDE.md). Installing eef or eefn does not install eve.
 
 ## License
 

@@ -265,7 +265,7 @@ pub fn person(
     blocks.push(json!({"type": "text", "quiet": true, "text": doing}));
     let misses = misses["notes"].as_array().into_iter().flatten().rev().map(|note| {
         let data = &note["change"]["data"];
-        json!({"id": crate::memory::key(&note["id"]), "title": data["what"], "text": data["why"]})
+        json!({"id": crate::memory::key(&note["id"]), "title": tried(&data["what"]), "text": data["why"]})
     });
     let misses = misses.collect::<Vec<_>>();
     if !misses.is_empty() {
@@ -297,4 +297,16 @@ pub fn person(
         },
         blocks,
     )
+}
+
+/// What she was doing when it did not work, in words for a person.
+fn tried(what: &Value) -> &str {
+    match what.as_str().unwrap_or_default() {
+        "model.run" => "Thinking of an answer",
+        "job.propose" | "task" => "Doing what you asked",
+        "notice.show" => "Showing a notice",
+        "store.add" => "Remembering something",
+        "routine" => "Setting up a routine",
+        _ => "Something else",
+    }
 }
