@@ -197,6 +197,20 @@ pub fn told_to_use(text: &str) -> bool {
     orders(text, &words, &verbs) && !negated(&words)
 }
 
+/// The permission they only want to know the state of: "is my camera on?"
+pub fn asks_state(text: &str) -> Option<&'static str> {
+    let words = split(text);
+    let first = words.first().map_or("", String::as_str);
+    let state = ["on", "off", "enabled", "disabled", "allowed"];
+    let ends = words
+        .last()
+        .is_some_and(|word| state.contains(&word.as_str()));
+    let short = words.len() <= 8 && !text.trim().contains('\n');
+    (["is", "are"].contains(&first) && ends && short)
+        .then(|| meant(text))
+        .flatten()
+}
+
 /// Whether they said themselves, in plain words, to turn just this on or off.
 /// Anything else, also in another language, becomes a question first.
 pub fn told_to(text: &str, feature: &str, on: bool) -> bool {
@@ -399,6 +413,10 @@ mod tests {
         ));
         assert!(told_to_use("use the lumix camera please"));
         assert!(!told_to_use("my friend uses the lumix camera"));
+        assert_eq!(asks_state("is my camera on?"), Some("camera"));
+        assert_eq!(asks_state("is the mic allowed"), Some("microphone"));
+        assert_eq!(asks_state("is there a person in front of my camera?"), None);
+        assert_eq!(asks_state("are the lights on?"), None);
         assert!(speaks_of("what do you see through my camera", "camera"));
         assert!(!speaks_of("dont use the camera", "camera"));
         assert!(!speaks_of("is my camera on?", "camera"));

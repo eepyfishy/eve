@@ -4,7 +4,9 @@
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Reminded, Wish};
-use crate::settings::{self, Change, Named, called, meant, speaks_of, told_to, told_to_use};
+use crate::settings::{
+    self, Change, Named, asks_state, called, meant, speaks_of, told_to, told_to_use,
+};
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
 use crate::{habits, mind, page};
@@ -601,20 +603,29 @@ impl Eve {
                 ));
             }
             say.push(self.change(eef, &change, true)?);
-            if task.what.sense().is_none() && !task.what.changes() {
-                self.wait_for(eef, task.what);
-            }
+            self.wait_for(eef, task.what, feature);
         }
         Ok(say)
     }
 
-    /// The coordinator hears of a permission a moment later.
-    fn wait_for(&self, eef: &mut dyn Eef, what: Do) {
-        for _ in 0..10 {
-            let open = eef.call("job.commands", json!({})).unwrap_or_default();
-            let nodes = [(self.node.clone(), String::new(), String::new())];
-            let open = tasks::open(&open, &nodes, &self.node);
-            if open.iter().any(|can| can.tasks.contains(&what)) {
+    /// What a permission opens is there a moment later: eefn starts what it
+    /// needs for it, and the coordinator hears of it.
+    fn wait_for(&self, eef: &mut dyn Eef, what: Do, feature: &str) {
+        for _ in 0..30 {
+            let ready = if ["camera", "microphone"].contains(&feature) {
+                let shown = eef.call("settings.show", json!({"devices": true}));
+                shown.unwrap_or_default()["devices"][feature]["found"].is_array()
+            } else if self.uses.contains("jobs") {
+                let open = eef.call("job.commands", json!({})).unwrap_or_default();
+                let nodes = [(self.node.clone(), String::new(), String::new())];
+                let open = tasks::open(&open, &nodes, &self.node);
+                open.iter().any(|can| can.tasks.contains(&what))
+            } else {
+                // Nothing tells her.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                true
+            };
+            if ready {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1025,6 +1036,27 @@ impl Eve {
                         text: String::new(),
                     });
                 }
+                let uses = match meant(words) {
+                    Some("camera") => Some(Do::UseCamera),
+                    Some("microphone") => Some(Do::UseMicrophone),
+                    _ => None,
+                };
+                if let (true, Some(here), Some(what)) = (changes.is_empty(), here, uses)
+                    && told_to_use(words)
+                {
+                    changes.push(Task {
+                        what,
+                        node: here.node.clone(),
+                        on: here.name.clone(),
+                        path: String::new(),
+                        text: String::new(),
+                    });
+                }
+                let state = here.and_then(|_| asks_state(words));
+                if state.is_some() {
+                    changes.clear();
+                    tasks.clear();
+                }
                 // What another of them needs is turned on with that one.
                 changes.retain(|change| {
                     let feature = meant(&change.text);
@@ -1037,6 +1069,22 @@ impl Eve {
                     first.push(self.change_for(eef, &memory, task).unwrap_or_else(|why| {
                         self.miss(eef, "settings", &why);
                         format!("That didn't work: {}.", why.trim_end_matches('.'))
+                    }));
+                }
+                if let Some(feature) = state {
+                    let shown = eef.call("settings.show", json!({}))?;
+                    let on = shown["permissions"][feature]["on"] == true;
+                    let to = if on { "on" } else { "off" };
+                    first.push(format!("{} turned {to} for eef here.", {
+                        let name = called(feature);
+                        let mut letters = name.chars();
+                        let start = letters.next().map(|c| c.to_uppercase().to_string());
+                        let is = if name.contains(" and ") || name.ends_with('s') {
+                            "are"
+                        } else {
+                            "is"
+                        };
+                        format!("{}{} {is}", start.unwrap_or_default(), letters.as_str())
                     }));
                 }
                 // A small model may ask for one thing in two ways.

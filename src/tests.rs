@@ -1369,13 +1369,20 @@ fn a_direct_ask_changes_just_that() {
     here.answer(task("use_camera", "N1", "", ""));
     assert!(here.page().contains("already has the camera turned on"));
     here.press("say", "is my camera on?");
-    here.answer(task("look_through_camera", "N1", "", ""));
+    here.answer(reply("No idea."));
+    assert!(
+        here.page()
+            .contains("The camera is turned on for eef here.")
+    );
     here.press("say", "use the blue one as camera");
     here.answer(task("use_camera", "N1", "", "blue"));
     assert_eq!(
         last(&here)["what"],
         json!({"device": {"kind": "camera", "name": "Blue Webcam"}})
     );
+    here.press("say", "switch to the red camera");
+    here.answer(reply("I can't do that."));
+    assert_eq!(last(&here)["what"]["device"]["name"], "Red Webcam");
     here.press("say", "stop using my camera, turn it off");
     here.answer(json!({"asks": ["stop_routine"], "to_person": "Which one?"}));
     assert_eq!(
@@ -1391,7 +1398,7 @@ fn a_direct_ask_changes_just_that() {
     here.press("say", "use another camera");
     here.answer(task("use_camera", "N1", "", "Red Webcam"));
     assert!(here.page().contains("I find: Red Webcam, Blue Webcam."));
-    assert_eq!(here.node.changed.len(), 4);
+    assert_eq!(here.node.changed.len(), 5);
 }
 
 #[test]
