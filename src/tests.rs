@@ -1458,6 +1458,20 @@ fn to_look_is_not_to_choose_a_camera() {
     assert!(!here.page().contains("Which camera?"));
     assert!(here.node.changed.is_empty());
     assert_eq!(here.node.asked.len(), before + 1, "she looks");
+    let look = here.node.asked.last().unwrap().0.clone();
+    here.hear(json!({"id": look, "result": {"text": "A plant.", "complete": true}}));
+
+    // A model that only says it looked is not believed: nothing is open here.
+    here.press("say", "what do you see through my camera?");
+    here.answer(reply("I see a room with a desk."));
+    assert!(here.page().contains("I can't look through the camera"));
+    assert!(!here.page().contains("a room with a desk"));
+
+    here.node.settings["permissions"]["camera"]["on"] = json!(false);
+    here.press("say", "what do you see through my camera?");
+    here.answer(reply("I see a room with a desk."));
+    assert!(!here.page().contains("a room with a desk"));
+    assert_eq!(here.node.asked.last().unwrap().1["sense"], "camera");
 }
 
 #[test]

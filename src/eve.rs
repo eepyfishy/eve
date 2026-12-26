@@ -5,7 +5,8 @@ use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Reminded, Wish};
 use crate::settings::{
-    self, Change, Named, asks_state, called, meant, speaks_of, told_to, told_to_use, wants_sense,
+    self, Change, Named, asks_state, called, meant, names_node, speaks_of, told_to, told_to_look,
+    told_to_use, wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
@@ -1066,6 +1067,42 @@ impl Eve {
                         text: String::new(),
                     });
                 }
+                let look = match told_to_look(words) {
+                    Some("camera") => Some(Do::LookThroughCamera),
+                    Some(_) => Some(Do::LookAtScreen),
+                    None => None,
+                };
+                let can = thinking.can.iter().find(|can| can.node == self.node);
+                let can = can.filter(|can| look.is_some_and(|look| can.tasks.contains(&look)));
+                let nodes = self.watch.words((self.clock)());
+                let other = nodes
+                    .iter()
+                    .find(|(id, name, _)| *id != self.node && names_node(words, name));
+                let mut blind = None;
+                if let (Some(what), true) = (look, tasks.is_empty()) {
+                    let at = if what == Do::LookAtScreen {
+                        "at the screen"
+                    } else {
+                        "through the camera"
+                    };
+                    match (can, other) {
+                        (_, Some((_, name, _))) => {
+                            blind = Some(format!(
+                                "I can only look {at} of the node I run on, not of {name}."
+                            ));
+                        }
+                        (Some(can), None) => tasks.push(Task {
+                            what,
+                            node: can.node.clone(),
+                            on: can.name.clone(),
+                            path: String::new(),
+                            text: String::new(),
+                        }),
+                        (None, None) => {
+                            blind = Some(format!("I can't look {at}: I'm not allowed to here."));
+                        }
+                    }
+                }
                 let state = here.and_then(|_| asks_state(words));
                 if state.is_some() {
                     changes.clear();
@@ -1139,6 +1176,10 @@ impl Eve {
                     _ => tasks.retain(|task| task.what.sense().is_none()),
                 }
                 let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
+                // What she did not see she says nothing about.
+                if let Some(why) = blind {
+                    say = why;
+                }
                 if !times.is_empty() {
                     say = format!("{say} ({})", times.join(", "));
                 }

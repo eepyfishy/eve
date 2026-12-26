@@ -125,6 +125,11 @@ fn has(words: &[String], one: &str) -> bool {
     words.windows(one.len()).any(|some| some == one)
 }
 
+/// Whether they name this node.
+pub fn names_node(text: &str, node: &str) -> bool {
+    !split(node).is_empty() && has(&split(text), node)
+}
+
 /// How the permissions are here now, for when they ask.
 pub fn now(settings: &Value) -> String {
     let which = |on: bool| {
@@ -207,6 +212,53 @@ pub fn wants_sense(text: &str, feature: &str) -> bool {
         _ => return false,
     };
     speaks_of(text, feature) && !told_to_use(text) && with.iter().any(|word| has(&words, word))
+}
+
+/// What they plainly want looked at now: "whats on my screen?", "look through
+/// the lumix camera". Then she looks, whatever a model makes of it: one that
+/// does not look may make up what it saw.
+pub fn told_to_look(text: &str) -> Option<&'static str> {
+    const START: [&str; 22] = [
+        "what", "whats", "who", "whos", "which", "where", "wheres", "how", "look", "see", "watch",
+        "view", "show", "read", "describe", "tell", "check", "take", "do", "say", "explain", "use",
+    ];
+    const BEFORE: [&str; 9] = [
+        "can", "could", "would", "will", "please", "you", "eve", "hey", "now",
+    ];
+    let words = split(&text.replace(['\'', '\u{2019}'], ""));
+    let first = words.iter().find(|word| !BEFORE.contains(&word.as_str()))?;
+    if words.len() > 16
+        || text.trim().contains('\n')
+        || negated(&words)
+        || !START.contains(&first.as_str())
+    {
+        return None;
+    }
+    // "through my camera", "on the left screen": theirs, not one in general.
+    let at = |names: &[&str], how: &[&str]| {
+        words.iter().enumerate().any(|(at, word)| {
+            let before = &words[at.saturating_sub(4)..at];
+            names.contains(&word.as_str())
+                && before.iter().enumerate().any(|(i, word)| {
+                    how.contains(&word.as_str())
+                        && before[i + 1..]
+                            .first()
+                            .is_some_and(|word| ["my", "the", "this"].contains(&word.as_str()))
+                })
+        })
+    };
+    if at(
+        &["camera", "cam", "webcam"],
+        &["through", "with", "via", "in", "on", "from", "at", "use"],
+    ) && ["see", "look", "view", "describe", "show", "through"]
+        .iter()
+        .any(|word| has(&words, word))
+        && (first != "use" || has(&words, "see") || has(&words, "look"))
+    {
+        return Some("camera");
+    }
+    (first != "use" && at(&["screen", "monitor", "display"], &["on", "at", "from"]))
+        .then_some("screen_capture")
 }
 
 /// The permission they only want to know the state of: "is my camera on?"
@@ -436,6 +488,28 @@ mod tests {
         ] {
             assert_eq!(wants_sense(text, feature), wants, "{text}");
         }
+        for (text, looks) in [
+            ("what do you see through my camera?", Some("camera")),
+            ("look through my camera", Some("camera")),
+            ("can you look through the lumix camera", Some("camera")),
+            ("What can you see on my webcam", Some("camera")),
+            ("whats on my screen right now?", Some("screen_capture")),
+            ("what's on my screen", Some("screen_capture")),
+            ("look at my screen please", Some("screen_capture")),
+            ("read the error on my screen", Some("screen_capture")),
+            ("use the lumix camera", None),
+            ("don't look through my camera", None),
+            ("is my camera on?", None),
+            ("my friend looked at my screen", None),
+            ("what camera should I buy", None),
+            ("how many hz is my screen", None),
+            ("what do you think about looking at a screen all day", None),
+            ("turn on the camera", None),
+        ] {
+            assert_eq!(told_to_look(text), looks, "{text}");
+        }
+        assert!(names_node("whats on the screen of my Shelf", "Shelf"));
+        assert!(!names_node("whats on my screen", "Shelf"));
         assert_eq!(asks_state("is my camera on?"), Some("camera"));
         assert_eq!(asks_state("is the mic allowed"), Some("microphone"));
         assert_eq!(asks_state("is there a person in front of my camera?"), None);
