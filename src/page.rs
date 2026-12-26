@@ -56,6 +56,10 @@ fn wish(wish: &Wish) -> (String, String) {
         ),
         Wish::ForgetFact { text, .. } => ("Forget this".into(), text.clone()),
         Wish::StopRoutine { title, .. } => ("Stop this routine".into(), title.clone()),
+        Wish::Do { tasks, .. } => (
+            crate::tasks::title(tasks),
+            "That is not the node you are at.".into(),
+        ),
     }
 }
 

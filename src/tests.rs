@@ -1093,3 +1093,93 @@ fn a_full_memory_is_said_and_reminders_still_come() {
     assert_eq!(here.node.notices.len(), 3);
     NOW.set(FRIDAY);
 }
+
+#[test]
+fn a_yes_in_the_conversation_counts_like_the_button() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let remind = json!({"asks": ["remind_once"], "to_person": "In 3 minutes, right?",
+        "routines": [{"at": "00:00", "in_minutes": 3, "on_date": "", "on_days": [],
+            "say": "Time to drink water.", "title": "Drink water"}]});
+    here.press("say", "remind me in 3 minutes to drink water");
+    here.answer(remind.clone());
+    let questions = here.node.asked.len();
+    here.press("say", "Yes please!");
+    assert_eq!(here.node.asked.len(), questions, "no model has to guess");
+    assert!(here.page().contains("Okay. Drink water: Once on"));
+    assert!(!here.page().contains("Waiting for your yes"));
+    assert_eq!(shared.borrow().wakes.len(), 1);
+
+    // No is no, and later than its time it says so instead of nothing.
+    NOW.set(NOW.get() + MINUTE);
+    here.press("say", "remind me in 3 minutes to stand up");
+    here.answer(remind.clone());
+    here.press("say", "nah");
+    assert!(here.page().contains("Okay, I won't."));
+    here.press("say", "remind me in 3 minutes to stretch");
+    here.answer(remind);
+    NOW.set(NOW.get() + 5 * MINUTE);
+    here.press("say", "ok");
+    assert!(here.page().contains("That time is over already."));
+    assert_eq!(shared.borrow().wakes.len(), 1);
+
+    // Without a question of hers it is only a word.
+    let questions = here.node.asked.len();
+    here.press("say", "yes");
+    assert_eq!(here.node.asked.len(), questions + 1);
+    here.answer(reply("Yes what?"));
+    here.check();
+}
+
+#[test]
+fn another_node_is_used_only_when_they_name_it_or_say_yes() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    here.press("say", "show dinner is ready");
+    here.answer(task("show_notice", "N2", "", "Dinner is ready"));
+    assert!(here.node.jobs.is_empty());
+    assert!(
+        here.page()
+            .contains("Show a notice on Shelf? You are not at that one.")
+    );
+    here.press("say", "yes");
+    assert_eq!(
+        here.node.jobs[0]["parts"][0]["params"]["title"],
+        "Dinner is ready"
+    );
+    here.press("say", "and that lunch is over on the shelf");
+    here.answer(task("show_notice", "N2", "", "Lunch is over"));
+    assert_eq!(here.node.jobs.len(), 2);
+    here.check();
+}
+
+#[test]
+fn how_to_be_is_not_said_out_loud() {
+    let say = |text: &str| crate::mind::unlabelled(text, Some("casual"));
+    assert_eq!(say("Casual. Noted."), "Noted.");
+    for same in ["Casual clothes are fine.", "Casual.", "Hey", ""] {
+        assert_eq!(say(same), same);
+    }
+    assert_eq!(crate::mind::unlabelled("Casual. Hm", None), "Casual. Hm");
+}
+
+#[test]
+fn only_a_plain_yes_or_no_is_one() {
+    use crate::mind::yes_or_no;
+    for yes in ["yes", "Yep!", "ok do it", "ja", "sí", "はい", "ใช่", "да"] {
+        assert_eq!(yes_or_no(yes), Some(true), "{yes}");
+    }
+    for no in ["no", "nope, thanks", "nein", "ไม่ใช่", "いいえ"] {
+        assert_eq!(yes_or_no(no), Some(false), "{no}");
+    }
+    for other in [
+        "",
+        "do it",
+        "yes but at 5",
+        "no, yes",
+        "is that it",
+        "okay who are you",
+    ] {
+        assert_eq!(yes_or_no(other), None, "{other}");
+    }
+}

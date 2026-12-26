@@ -61,6 +61,15 @@ pub struct Eve {
     clock: fn() -> i64,
 }
 
+/// The home folder of whoever's account she runs in, from where her own is.
+fn home(here: &std::path::Path) -> Option<String> {
+    let path = here.to_str()?;
+    let end = ["\\AppData\\", "/.local/", "/Library/"]
+        .into_iter()
+        .find_map(|below| path.find(below))?;
+    Some(path[..end].into())
+}
+
 impl Eve {
     pub fn new(folder: PathBuf, zone: Box<dyn Zone>, clock: fn() -> i64) -> Self {
         Self {
@@ -167,6 +176,12 @@ impl Eve {
                 let key = memory.say(eef, By::Person, value, &self.node, false)?;
                 self.told.insert(key);
                 self.trouble = None;
+                if let Some(yes) = mind::yes_or_no(value) {
+                    let asked = memory.asked_last().cloned().collect::<Vec<_>>();
+                    if !asked.is_empty() {
+                        return self.decided(eef, &memory, &asked, yes);
+                    }
+                }
                 let mut memory = Memory::load(eef, &person)?;
                 if let Some(habits) = habits::after(&memory) {
                     memory.set(eef, "habits", json!(habits))?;
@@ -264,22 +279,68 @@ impl Eve {
         Ok(())
     }
 
-    /// The person said yes.
-    fn grant(&self, eef: &mut dyn Eef, memory: &Memory, wish: &Kept<Wish>) -> Result<(), String> {
+    /// They answered her question in the thread, which counts like the buttons.
+    fn decided(
+        &mut self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        asked: &[Kept<Wish>],
+        yes: bool,
+    ) -> Result<(), String> {
+        let mut say = Vec::new();
+        for wish in asked {
+            if yes {
+                say.push(self.grant(eef, memory, wish)?);
+            }
+            memory.forget(eef, &wish.note)?;
+        }
+        if !yes {
+            say.push("Okay, I won't.".into());
+        }
+        let key = memory.say(eef, By::Eve, &say.join("\n"), &self.node, false)?;
+        self.told.insert(key);
+        Ok(())
+    }
+
+    /// The person said yes. Returns what came of it, for the thread.
+    fn grant(
+        &self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        wish: &Kept<Wish>,
+    ) -> Result<String, String> {
         match &wish.is {
             Wish::Routine { routine } => {
                 // The time may have passed while it waited for the yes.
-                if let Some(at) = routine.when.next(&*self.zone, (self.clock)()) {
-                    let key = memory.add(eef, "routine", json!(routine))?;
-                    self.wake(eef, &memory.person, &key, Some(at))?;
-                }
+                let Some(at) = routine.when.next(&*self.zone, (self.clock)()) else {
+                    return Ok("That time is over already. When should I say it instead?".into());
+                };
+                let key = memory.add(eef, "routine", json!(routine))?;
+                self.wake(eef, &memory.person, &key, Some(at))?;
+                Ok(format!("Okay. {}: {}", routine.title, routine.when.words()))
             }
-            Wish::ForgetFact { note, .. } => memory.forget(eef, note)?,
-            Wish::StopRoutine { note, .. } => {
+            Wish::ForgetFact { note, .. } => {
+                memory.forget(eef, note)?;
+                Ok("Okay, forgotten.".into())
+            }
+            Wish::StopRoutine { note, title } => {
                 self.stop(eef, memory, &crate::memory::key(note), note)?;
+                Ok(format!("Okay, no more: {title}"))
+            }
+            Wish::Do { tasks, texts } => {
+                let mut tasks = tasks.clone();
+                for (task, text) in tasks.iter_mut().zip(texts) {
+                    task.text = text.clone();
+                }
+                Ok(match self.ask(eef, memory, tasks) {
+                    Ok(()) => "I asked for it.".into(),
+                    Err(why) => {
+                        self.miss(eef, "job.propose", &why);
+                        format!("I can't do that: {why}.")
+                    }
+                })
             }
         }
-        Ok(())
     }
 
     fn stop(
@@ -543,6 +604,7 @@ impl Eve {
             memory,
             &nodes,
             &can,
+            (&self.node, home(&self.here).as_deref()),
             &now,
             &self.lives(&nodes),
             history,
@@ -630,7 +692,7 @@ impl Eve {
                     }
                 }
                 let tasks = thought.tasks(&thinking.can, &memory);
-                let mut say = thought.to_person.clone();
+                let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
                 if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.
@@ -641,6 +703,11 @@ impl Eve {
                                it wrong. Which computer, and what exactly?"
                             .into();
                     }
+                } else if let Some(task) = mind::elsewhere(&tasks, &self.node, &memory) {
+                    // Never on another node by a guess of the model.
+                    say = format!("{}? You are not at that one.", task.title());
+                    let texts = tasks.iter().map(|task| task.text.clone()).collect();
+                    memory.wish(eef, Wish::Do { tasks, texts })?;
                 } else if let Err(why) = self.ask(eef, &memory, tasks) {
                     // Not her promise, which would be wrong now.
                     self.miss(eef, "job.propose", &why);

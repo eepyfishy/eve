@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const SHOWN: usize = 4000;
+/// How many entries of a folder she looks at, the last changed ones. eef passes
+/// on 16 KiB, and an eef node from before that sends all or nothing.
+const NEWEST: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,7 +186,11 @@ impl Task {
                 "show",
                 json!({"title": short(&one_line(&self.text), 180)}),
             ),
-            Do::ListFolder => ("filesystem", "list", json!({"path": self.path})),
+            Do::ListFolder => (
+                "filesystem",
+                "list",
+                json!({"path": self.path, "newest": NEWEST}),
+            ),
             Do::ReadFile => ("filesystem", "read", json!({"path": self.path})),
             Do::WriteFile => (
                 "filesystem",
@@ -226,13 +233,18 @@ impl Task {
                 } else {
                     ""
                 };
+                let first = if names.len() > 1 && data["modified_ms"].is_array() {
+                    ", the newest first"
+                } else {
+                    ""
+                };
                 let list = if names.is_empty() {
                     "nothing".into()
                 } else {
                     short(&names.join("\n"), SHOWN)
                 };
                 (
-                    format!("In {path} on {on}:\n{list}{more}"),
+                    format!("In {path} on {on}{first}:\n{list}{more}"),
                     Some(format!("I showed you what is in {path} on {on}.")),
                 )
             }

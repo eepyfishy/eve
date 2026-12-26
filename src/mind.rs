@@ -139,6 +139,134 @@ fn asked(words: &str) -> bool {
     words.contains(['?', '\u{ff1f}', '\u{61f}'])
 }
 
+/// Without the words they told her how to be with, which small models say
+/// before the answer: "Casual. Noted."
+pub fn unlabelled(say: &str, manner: Option<&str>) -> String {
+    let rest = || {
+        let manner = manner?.trim().trim_end_matches('.');
+        let head = say.get(..manner.len())?;
+        let same = !manner.is_empty() && head.to_lowercase() == manner.to_lowercase();
+        let rest = say[manner.len()..]
+            .strip_prefix(['.', ':', ',', '!'])?
+            .trim();
+        (same && !rest.is_empty()).then_some(rest)
+    };
+    rest().unwrap_or(say).into()
+}
+
+/// A plain yes or no and nothing else, so that it can count for what she asked
+/// without a model guessing. Anything longer goes to the model.
+pub fn yes_or_no(words: &str) -> Option<bool> {
+    const YES: &[&str] = &[
+        "yes",
+        "y",
+        "ye",
+        "yea",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "ok",
+        "okay",
+        "k",
+        "right",
+        "correct",
+        "ja",
+        "jo",
+        "oui",
+        "ouais",
+        "si",
+        "s\u{ed}",
+        "sim",
+        "tak",
+        "ano",
+        "evet",
+        "da",
+        "\u{434}\u{430}",
+        "\u{442}\u{430}\u{43a}",
+        "hai",
+        "\u{306f}\u{3044}",
+        "\u{3046}\u{3093}",
+        "\u{662f}",
+        "\u{662f}\u{7684}",
+        "\u{597d}",
+        "\u{597d}\u{7684}",
+        "\u{5bf9}",
+        "\u{b124}",
+        "\u{c751}",
+        "\u{e43}\u{e0a}\u{e48}",
+        "\u{e44}\u{e14}\u{e49}",
+        "\u{e42}\u{e2d}\u{e40}\u{e04}",
+        "\u{646}\u{639}\u{645}",
+        "\u{939}\u{93e}\u{901}",
+        "v\u{e2}ng",
+        "iya",
+    ];
+    const NO: &[&str] = &[
+        "no",
+        "n",
+        "nah",
+        "nope",
+        "nein",
+        "nee",
+        "non",
+        "n\u{e3}o",
+        "nie",
+        "ne",
+        "hay\u{131}r",
+        "\u{43d}\u{435}\u{442}",
+        "\u{43d}\u{456}",
+        "\u{3044}\u{3044}\u{3048}",
+        "\u{4e0d}",
+        "\u{4e0d}\u{662f}",
+        "\u{4e0d}\u{8981}",
+        "\u{c544}\u{b2c8}",
+        "\u{c544}\u{b2c8}\u{c694}",
+        "\u{e44}\u{e21}\u{e48}",
+        "\u{e44}\u{e21}\u{e48}\u{e43}\u{e0a}\u{e48}",
+        "\u{644}\u{627}",
+        "\u{928}\u{939}\u{940}\u{902}",
+        "kh\u{f4}ng",
+        "tidak",
+    ];
+    const BESIDE: &[&str] = &[
+        "please", "pls", "plz", "thanks", "thx", "ty", "eve", "do", "it", "that", "is",
+    ];
+    let words = words.to_lowercase();
+    let words = words
+        .split(|c: char| {
+            c.is_whitespace() || c.is_ascii_punctuation() || "\u{3002}\u{ff01}\u{3001}".contains(c)
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let only = |list: &[&str]| {
+        words
+            .iter()
+            .all(|word| list.contains(word) || BESIDE.contains(word))
+    };
+    match (has(YES) && only(YES), has(NO) && only(NO)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// The first task that is for another node than they are at, unless their
+/// message names that node or it is for theirs as well ("on both").
+pub fn elsewhere<'a>(tasks: &'a [Task], here: &str, memory: &Memory) -> Option<&'a Task> {
+    let words = newest(memory).to_lowercase();
+    let named = |name: &str| {
+        let name = name.to_lowercase();
+        let mut parts = name.split(|c: char| !c.is_alphanumeric());
+        words.contains(&name) || parts.any(|part| part.chars().count() > 2 && words.contains(part))
+    };
+    if tasks.iter().any(|task| task.node == here) {
+        return None;
+    }
+    tasks.iter().find(|task| !named(&task.on))
+}
+
 /// Whether the file or folder was spoken of at all. A small model that is
 /// told of "my notes" makes up where they are.
 fn spoken(path: &str, memory: &Memory) -> bool {
@@ -147,7 +275,9 @@ fn spoken(path: &str, memory: &Memory) -> bool {
     let name = name.to_lowercase();
     let said = memory.thread.iter().map(|said| &said.is.text);
     let mut said = said.chain(memory.facts.iter().map(|fact| &fact.is.text));
-    !name.is_empty() && said.any(|text| text.to_lowercase().contains(&name))
+    // "my last download" is in Downloads.
+    let name = name.strip_suffix('s').unwrap_or(&name);
+    !name.is_empty() && said.any(|text| text.to_lowercase().contains(name))
 }
 
 /// What the examples below say about someone. Small models copy it.
@@ -622,7 +752,8 @@ as \"is a fox\". Never something about them.
 - no_longer: names from that same list, such as F1, that their newest message says are not true any \
 more, such as a job they left. Then asks has remember, and what is true instead goes in remember.
 - remember: short sentences about them worth keeping for years, such as who they are, what they \
-like, need or can't stand, when they tell you such a thing or ask you to remember it. Not how today \
+like, need or can't stand, when they tell you such a thing or ask you to remember it. Keep their own \
+words for the thing itself, signs too, never a guess of what they mean by it. Not how today \
 is or what happened in it, not what they think of you, not what they ask you to do, not what you already know.
 - routines: always fill this in when they ask to be reminded of something or told something at a \
 time, and only then. at: the time as HH:MM, 24 hours. \
@@ -686,14 +817,37 @@ fn computers(nodes: &[(String, String, String)]) -> String {
 }
 
 /// What she can do on which computer, and how to say so.
-fn doing(can: &[Can]) -> String {
+fn doing(can: &[Can], (here, home): (&str, Option<&str>)) -> String {
     if can.is_empty() {
         return String::new();
     }
     let lines = can.iter().map(|can| {
         let tasks = can.tasks.iter().map(|task| task.name());
-        format!("{}: {}", can.name, tasks.collect::<Vec<_>>().join(", "))
+        let at = if can.node == here {
+            " (they are at this one)"
+        } else {
+            ""
+        };
+        format!("{}{at}: {}", can.name, tasks.collect::<Vec<_>>().join(", "))
     });
+    // Without it she would have to ask where their Downloads are.
+    let looks = |can: &&Can| can.node == here && can.tasks.contains(&Do::ListFolder);
+    let folders = match (can.iter().position(|can| looks(&can)), home) {
+        (Some(at), Some(home)) => {
+            let to = if home.contains('\\') { '\\' } else { '/' };
+            let n = at + 1;
+            let list = json!(format!("{home}{to}Downloads"));
+            format!(
+                "Their own folders on N{n} are in {home}{to}, such as {home}{to}Downloads, Documents, Desktop, \
+                 Pictures, Music and Videos.\n\
+                 They: whats in my downloads\n\
+                 You: {{\"asks\":[\"do\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+                 \"tasks\":[{{\"do\":\"list_folder\",\"node\":\"N{n}\",\"path\":{list},\"text\":\"\"}}],\
+                 \"to_person\":\"I'll have a look.\"}}\n"
+            )
+        }
+        _ => String::new(),
+    };
     let writes = if can.iter().any(|can| can.tasks.contains(&Do::WriteFile)) {
         "write_file replaces the whole file. "
     } else {
@@ -705,8 +859,8 @@ fn doing(can: &[Can]) -> String {
          do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
          they wrote it, else empty. text: what the notice or the file says, else empty. mark_in_use: they need \
          that computer for themselves now, such as for a game, and eef keeps off it. mark_free: they are done with it \
-         and eef may use it again. Never both. Ask instead when you do not \
-         know the computer or the path. {writes}When no entry of the list does \
+         and eef may use it again. Never both. They mean the computer they are at unless they name another. Ask instead when you do not \
+         know the path. {writes}When no entry of the list does \
          exactly what they want, such as closing an app or deleting something, asks has talk, tasks is \
          empty and to_person says that you can't do that; never do something else instead. Without do, tasks is an empty list. to_person says that you \
          asked for it, never that it is done: they hear the result by themselves.\n\
@@ -716,7 +870,7 @@ fn doing(can: &[Can]) -> String {
          \"to_person\":\"I asked for it.\"}}\n\
          They: restart the first computer\n\
          You: {{\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
-         \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n",
+         \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n{folders}",
         numbered('N', lines)
     )
 }
@@ -726,6 +880,7 @@ pub fn question(
     memory: &Memory,
     nodes: &[(String, String, String)],
     can: &[Can],
+    here: (&str, Option<&str>),
     now: &str,
     lives: &str,
     history: usize,
@@ -754,7 +909,7 @@ pub fn question(
         } else {
             "Besides the tasks below you cannot do anything yet, such as search the web."
         },
-        doing = doing(can),
+        doing = doing(can, here),
         nodes = computers(nodes),
         name = memory.name,
         facts = if memory

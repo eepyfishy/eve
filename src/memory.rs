@@ -3,7 +3,7 @@
 //! came from; so far that is only what was claimed, never checked.
 use crate::clock::When;
 use crate::eef::Eef;
-use crate::tasks::Job;
+use crate::tasks::{Job, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -72,9 +72,23 @@ pub struct Routine {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Wish {
-    Routine { routine: Routine },
-    ForgetFact { note: Value, text: String },
-    StopRoutine { note: Value, title: String },
+    Routine {
+        routine: Routine,
+    },
+    ForgetFact {
+        note: Value,
+        text: String,
+    },
+    StopRoutine {
+        note: Value,
+        title: String,
+    },
+    /// On another node than they are at, which they did not name. The words of
+    /// each task go along here, because a task does not keep them.
+    Do {
+        tasks: Vec<Task>,
+        texts: Vec<String>,
+    },
 }
 
 /// A note with what the store knows about it.
@@ -293,6 +307,19 @@ impl Memory {
             return Ok(());
         }
         self.add(eef, "wish", json!(wish)).map(drop)
+    }
+
+    /// What her newest message asked them to decide, while that is still the
+    /// newest thing in the conversation.
+    pub fn asked_last(&self) -> impl Iterator<Item = &Kept<Wish>> {
+        let mut talk = self.thread.iter().rev().filter(|said| !said.is.tell);
+        let hers = talk.next().is_some_and(|said| said.is.by == By::Eve);
+        let since = talk
+            .find(|said| said.is.by == By::Person)
+            .map_or(i64::MAX, |said| said.at_ms);
+        self.wishes
+            .iter()
+            .filter(move |wish| hers && wish.at_ms >= since)
     }
 
     /// The person's last words, when nobody has answered them.
