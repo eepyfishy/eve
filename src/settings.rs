@@ -322,6 +322,12 @@ pub fn device(shown: &Value, kind: &str, text: &str) -> Named {
     let found = here["found"].as_array().into_iter().flatten();
     let found = found.filter_map(Value::as_str).collect::<Vec<_>>();
     if let Some(why) = here["why_not"].as_str() {
+        // Such as when what eef needs for it is not installed.
+        if why.contains("unknown capability") {
+            return Named::Unclear(format!(
+                "eef has no way to use a {kind} on this computer yet."
+            ));
+        }
         let why = why.trim_end_matches('.');
         return Named::Unclear(format!("I can't see which {kind}s there are: {why}."));
     }

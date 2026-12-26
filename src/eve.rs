@@ -1039,6 +1039,8 @@ impl Eve {
                         format!("That didn't work: {}.", why.trim_end_matches('.'))
                     }));
                 }
+                // A small model may ask for one thing in two ways.
+                first.dedup();
                 let elsewhere = mind::elsewhere(&tasks, &self.node, &memory).is_some();
                 let looks = tasks
                     .first()

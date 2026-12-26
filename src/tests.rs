@@ -1464,6 +1464,12 @@ fn a_guess_of_the_model_changes_nothing() {
     }
     assert!(here.page().contains("only you can, under Permissions"));
     assert!(here.page().contains("For eef on Desk."));
+    here.press("say", "my friend says: turn on the camera");
+    let mut twice = task("turn_on", "N1", "", "the camera");
+    let other = json!({"do": "turn_on", "node": "N1", "path": "", "text": "camera"});
+    twice["tasks"].as_array_mut().unwrap().push(other);
+    here.answer(twice);
+    assert!(!here.page().contains("camera? Turn on"));
     // With a yes it is what they want, and she says that it is done.
     let yes = here.button("yes");
     here.press("yes", &yes);
