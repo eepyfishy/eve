@@ -197,6 +197,18 @@ pub fn told_to_use(text: &str) -> bool {
     orders(text, &words, &verbs) && !negated(&words)
 }
 
+/// Whether they want her to look or to listen now, not to choose with what:
+/// "what do you see through my camera?"
+pub fn wants_sense(text: &str, feature: &str) -> bool {
+    let words = split(text);
+    let with: &[&str] = match feature {
+        "camera" => &["see", "look", "through", "view", "show", "describe"],
+        "microphone" => &["hear", "listen"],
+        _ => return false,
+    };
+    speaks_of(text, feature) && !told_to_use(text) && with.iter().any(|word| has(&words, word))
+}
+
 /// The permission they only want to know the state of: "is my camera on?"
 pub fn asks_state(text: &str) -> Option<&'static str> {
     let words = split(text);
@@ -413,6 +425,17 @@ mod tests {
         ));
         assert!(told_to_use("use the lumix camera please"));
         assert!(!told_to_use("my friend uses the lumix camera"));
+        for (text, feature, wants) in [
+            ("what do you see through my camera?", "camera", true),
+            ("look through the lumix camera", "camera", true),
+            ("listen to my mic for a bit", "microphone", true),
+            ("use the lumix camera", "camera", false),
+            ("use the camera that can see the door", "camera", false),
+            ("don't look through my camera", "camera", false),
+            ("lumix please", "camera", false),
+        ] {
+            assert_eq!(wants_sense(text, feature), wants, "{text}");
+        }
         assert_eq!(asks_state("is my camera on?"), Some("camera"));
         assert_eq!(asks_state("is the mic allowed"), Some("microphone"));
         assert_eq!(asks_state("is there a person in front of my camera?"), None);

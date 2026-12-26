@@ -5,7 +5,7 @@ use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Reminded, Wish};
 use crate::settings::{
-    self, Change, Named, asks_state, called, meant, speaks_of, told_to, told_to_use,
+    self, Change, Named, asks_state, called, meant, speaks_of, told_to, told_to_use, wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
@@ -1018,6 +1018,20 @@ impl Eve {
                     .tasks(&thinking.can, &memory)
                     .into_iter()
                     .partition(|task| task.what.changes());
+                // A small model takes "what do you see through my camera?" for
+                // the choice of one.
+                for (choice, sense, feature) in [
+                    (Do::UseCamera, Do::LookThroughCamera, "camera"),
+                    (Do::UseMicrophone, Do::Listen, "microphone"),
+                ] {
+                    let chosen = changes.iter().position(|task| task.what == choice);
+                    if let Some(at) = chosen.filter(|_| wants_sense(mind::newest(&memory), feature))
+                    {
+                        let mut task = changes.remove(at);
+                        task.what = sense;
+                        tasks.insert(0, task);
+                    }
+                }
                 // What they said plainly is done, also when the model did not
                 // see it.
                 let words = mind::newest(&memory);
@@ -1072,7 +1086,8 @@ impl Eve {
                     }));
                 }
                 if let Some(feature) = state {
-                    let shown = eef.call("settings.show", json!({}))?;
+                    let device = matches!(feature, "camera" | "microphone");
+                    let shown = eef.call("settings.show", json!({"devices": device}))?;
                     let on = shown["permissions"][feature]["on"] == true;
                     let to = if on { "on" } else { "off" };
                     first.push(format!("{} turned {to} for eef here.", {
@@ -1086,6 +1101,17 @@ impl Eve {
                         };
                         format!("{}{} {is}", start.unwrap_or_default(), letters.as_str())
                     }));
+                    // Allowed is not filming.
+                    if on && device {
+                        let chosen = shown["devices"][feature]["chosen"].as_str();
+                        let with = chosen.map_or(String::new(), |name| format!("It uses {name}. "));
+                        let does = if feature == "camera" {
+                            "look"
+                        } else {
+                            "listen"
+                        };
+                        first.push(format!("{with}I only {does} when you ask me to."));
+                    }
                 }
                 // A small model may ask for one thing in two ways.
                 first.dedup();

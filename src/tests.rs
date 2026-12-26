@@ -1374,6 +1374,7 @@ fn a_direct_ask_changes_just_that() {
         here.page()
             .contains("The camera is turned on for eef here.")
     );
+    assert!(here.page().contains("I only look when you ask me to."));
     here.press("say", "use the blue one as camera");
     here.answer(task("use_camera", "N1", "", "blue"));
     assert_eq!(
@@ -1444,6 +1445,19 @@ fn what_they_asked_for_may_need_a_change() {
     // Her own list still decides: the screen is not allowed there.
     let question = here.node.asked.last().unwrap().1.to_string();
     assert!(!question.contains("look_at_screen: "));
+}
+
+#[test]
+fn to_look_is_not_to_choose_a_camera() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    here.node.settings["permissions"]["camera"]["on"] = json!(true);
+    here.press("say", "what do you see through my camera?");
+    let before = here.node.asked.len();
+    here.answer(task("use_camera", "N1", "", ""));
+    assert!(!here.page().contains("Which camera?"));
+    assert!(here.node.changed.is_empty());
+    assert_eq!(here.node.asked.len(), before + 1, "she looks");
 }
 
 #[test]
