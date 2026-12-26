@@ -132,6 +132,7 @@ pub fn key(note: &Value) -> String {
     format!("{hash:016x}-{}", note["number"])
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Memory {
     pub person: String,
     pub name: String,

@@ -1,6 +1,9 @@
 use crate::clock::tests::{Ahead, FRIDAY};
 use crate::eef::Eef;
 use crate::eve::Eve;
+use crate::memory::Memory;
+use crate::mind;
+use crate::tasks::{self, Do};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -734,6 +737,42 @@ fn doing(shared: &Rc<RefCell<Shared>>) -> Place {
 fn task(what: &str, node: &str, path: &str, text: &str) -> Value {
     json!({"asks": ["do"], "to_person": "I asked for it.",
         "tasks": [{"do": what, "node": node, "path": path, "text": text}]})
+}
+
+#[test]
+fn opposite_and_unasked_marks_are_left_out() {
+    let mut memory = Memory::default();
+    let mut tasks = |words: &str, chosen: &[(&str, &str)]| {
+        memory.thread = vec![crate::memory::Kept {
+            note: json!({}),
+            key: "1".into(),
+            at_ms: 1,
+            is: serde_json::from_value(json!({"v": 1, "by": "person", "text": words, "node": "a"}))
+                .unwrap(),
+        }];
+        let can = [tasks::Can {
+            node: "a".into(),
+            name: "Desk".into(),
+            tasks: vec![Do::MarkInUse, Do::MarkFree, Do::ReadFile],
+        }];
+        let chosen = chosen
+            .iter()
+            .map(|(what, path)| json!({"do": what, "node": "N1", "path": path, "text": ""}));
+        let thought = json!({"asks": ["do"], "to_person": "Yes.",
+            "tasks": chosen.collect::<Vec<_>>()});
+        let thought: mind::Thought = serde_json::from_value(thought).unwrap();
+        let tasks = thought.tasks(&can, &memory);
+        tasks.into_iter().map(|task| task.what).collect::<Vec<_>>()
+    };
+    let (used, free) = (("mark_in_use", ""), ("mark_free", ""));
+    let read = ("read_file", "C:\\a.txt");
+    assert_eq!(tasks("keep eef off it", &[used, free]), [Do::MarkInUse]);
+    assert_eq!(tasks("read C:\\a.txt", &[read, used]), [Do::ReadFile]);
+    assert_eq!(
+        tasks("read C:\\a.txt and keep eef off it", &[read, used]),
+        [Do::ReadFile, Do::MarkInUse]
+    );
+    assert!(tasks("delete C:\\a.txt", &[read]).is_empty());
 }
 
 #[test]

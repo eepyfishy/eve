@@ -125,6 +125,15 @@ fn has(words: &[String], one: &str) -> bool {
     words.windows(one.len()).any(|some| some == one)
 }
 
+/// Whether it may be about keeping eef's work off a computer, or not any more.
+pub fn speaks_of_use(text: &str) -> bool {
+    let words = split(text);
+    let use_words = [
+        "use", "using", "busy", "free", "off", "away", "game", "gaming", "play", "playing", "leave",
+    ];
+    use_words.iter().any(|word| has(&words, word)) || !text.is_ascii()
+}
+
 /// Whether it is an order to delete something.
 pub fn deletes(text: &str) -> bool {
     let words = split(text);

@@ -508,14 +508,19 @@ impl Thought {
         let mut tasks = tasks.filter(|task| task.possible(can)).collect::<Vec<_>>();
         tasks.dedup();
         // She can't delete, and a small model reads the file instead. It also
-        // likes to keep a computer free that it only does something on.
+        // marks a computer in use that it only reads a file on.
         if crate::settings::deletes(newest(memory)) {
             tasks.retain(|task| !task.what.on_files());
         }
         let marks = |task: &Task| matches!(task.what, Do::MarkInUse | Do::MarkFree);
-        if !tasks.iter().all(marks) {
+        if tasks.iter().any(|task| task.what.on_files())
+            && !crate::settings::speaks_of_use(newest(memory))
+        {
             tasks.retain(|task| !marks(task));
         }
+        // In use and free again for the same node undo each other: the first counts.
+        let mut marked = std::collections::BTreeSet::new();
+        tasks.retain(|task| !marks(task) || marked.insert(task.node.clone()));
         tasks
     }
 
