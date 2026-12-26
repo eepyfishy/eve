@@ -73,6 +73,96 @@ pub struct Suggested {
     pub title: String,
 }
 
+/// "in 5 minutes" or "2h", in minutes, when that is the only figure there. A
+/// small model gets even this wrong now and then.
+fn span(words: &str) -> Option<i64> {
+    // How the words begin: many languages change their ends.
+    const MINUTE: &[&str] = &[
+        "minut",
+        "\u{43c}\u{438}\u{43d}",
+        "\u{e19}\u{e32}\u{e17}\u{e35}",
+        "\u{5206}",
+        "\u{bd84}",
+        "dakika",
+        "ph\u{fa}t",
+        "menit",
+        "\u{3bb}\u{3b5}\u{3c0}\u{3c4}",
+        "\u{62f}\u{642}\u{64a}",
+        "\u{92e}\u{93f}\u{928}\u{91f}",
+    ];
+    const HOUR: &[&str] = &[
+        "hour",
+        "stunde",
+        "heure",
+        "hora",
+        "uur",
+        "godzin",
+        "hodin",
+        "\u{447}\u{430}\u{441}",
+        "\u{433}\u{43e}\u{434}\u{438}\u{43d}",
+        "\u{e0a}\u{e31}\u{e48}\u{e27}\u{e42}\u{e21}\u{e07}",
+        "\u{e0a}\u{e21}",
+        "\u{6642}\u{9593}",
+        "\u{5c0f}\u{65f6}",
+        "\u{5c0f}\u{6642}",
+        "\u{c2dc}\u{ac04}",
+        "saat",
+        "gi\u{1edd}",
+        "\u{3ce}\u{3c1}",
+        "\u{633}\u{627}\u{639}",
+        "\u{918}\u{902}\u{91f}",
+    ];
+    let words = words.to_lowercase();
+    let figures = words
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|figure| !figure.is_empty());
+    let [figure] = figures.collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let (before, after) = words.split_once(figure)?;
+    // "1.5 hours" has two figures; "-5" and "x5" are something else.
+    if before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let after = after.trim_start_matches([' ', '-', '\u{a0}']);
+    let count = figure.parse::<i64>().ok().filter(|count| *count > 0)?;
+    let unit = after.split(|c: char| !c.is_alphabetic()).next()?;
+    let is = |list: &[&str]| list.iter().any(|word| after.starts_with(word));
+    if ["m", "min", "mins"].contains(&unit) || is(MINUTE) {
+        Some(count)
+    } else if ["h", "hr", "hrs", "std", "ore"].contains(&unit) || is(HOUR) {
+        count.checked_mul(60)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_span_that_is_written_out_is_not_guessed() {
+    for (words, minutes) in [
+        ("remind me in 1 minute to look away", Some(1)),
+        ("in 45min save", Some(45)),
+        ("5m pls", Some(5)),
+        ("call mum in 2 hours", Some(120)),
+        ("in 3h", Some(180)),
+        ("erinner mich in 2 Stunden", Some(120)),
+        ("เตือนอีก 10 นาที", Some(10)),
+        ("30分後に教えて", Some(30)),
+        ("remind me at 6", None),
+        ("in 10 minutes, walk for 20 minutes", None),
+        ("in half an hour", None),
+        ("my 5 mates come over", None),
+        ("play with 5 minecraft friends", None),
+        ("in 5 mins", Some(5)),
+        ("in 1.5 hours", None),
+        ("in 2 days", None),
+        ("", None),
+    ] {
+        assert_eq!(span(words), minutes, "{words}");
+    }
+}
+
 impl Suggested {
     /// Small models fill in a time and also how long until then, which they
     /// count badly. The figures the person wrote decide.
@@ -104,6 +194,9 @@ impl Suggested {
         } else {
             once
         };
+        if once && let Some(minutes) = span(words) {
+            return When::after(zone, now, minutes);
+        }
         if once && self.in_minutes > 0 && !self.names_a_time(words) {
             return When::after(zone, now, self.in_minutes);
         }

@@ -193,6 +193,22 @@ impl When {
         }
     }
 
+    /// The time for behind a question, in any language: "14:50", with the date
+    /// unless it is today. None when the question has the time in it.
+    pub fn shown(&self, question: &str, zone: &dyn Zone, now: i64) -> Option<String> {
+        if question.contains(self.at.trim_start_matches('0')) {
+            return None;
+        }
+        let (year, month, day) = date(zone.local(now).div_euclid(DAY));
+        Some(if self.repeats() {
+            self.words()
+        } else if self.date.is_empty() || self.date == format!("{year}-{month:02}-{day:02}") {
+            self.at.clone()
+        } else {
+            format!("{} {}", self.date, self.at)
+        })
+    }
+
     pub fn repeats(&self) -> bool {
         !self.days.is_empty()
     }

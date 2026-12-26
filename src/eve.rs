@@ -682,7 +682,7 @@ impl Eve {
                 let mut wishes =
                     thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
-                let (mut later, asked) = (None, !wishes.is_empty());
+                let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
                 for wish in wishes {
                     let possible = match &wish {
                         Wish::Routine { routine } => {
@@ -704,6 +704,11 @@ impl Eve {
                         };
                         later = Some(self.grant(eef, &memory, &wish)?);
                     } else if possible {
+                        // What she keeps, not what the model says of it.
+                        if let Wish::Routine { routine } = &wish {
+                            let now = (self.clock)();
+                            times.extend(routine.when.shown(&thought.to_person, &*self.zone, now));
+                        }
                         memory.wish(eef, wish)?;
                     } else {
                         self.miss(eef, "routine", "the model gave a time that does not exist");
@@ -711,6 +716,9 @@ impl Eve {
                 }
                 let tasks = thought.tasks(&thinking.can, &memory);
                 let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
+                if !times.is_empty() {
+                    say = format!("{say} ({})", times.join(", "));
+                }
                 if let Some(later) = later {
                     say = later;
                 } else if !asked && thought.stops_nothing(&memory) {
