@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "eepyfishy.eve",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "kind": "runtime",
   "description": "eve, an assistant that is always there: remembers for you, keeps your routines and asks before doing anything",
   "min_engine": "0.5.0-alpha.39",
