@@ -740,6 +740,29 @@ fn task(what: &str, node: &str, path: &str, text: &str) -> Value {
 }
 
 #[test]
+fn a_notice_that_shows_here_needs_no_second_one() {
+    for (node, notices) in [("a", 0), ("b", 1)] {
+        let shared = Rc::default();
+        let mut here = doing(&shared);
+        here.node.open["nodes"][0]["commands"]["notify.show"] = json!("allow");
+        let name = if node == "a" { "Desk" } else { "Shelf" };
+        here.press(
+            "say",
+            &format!("send a notification on {name} that says hi"),
+        );
+        let which = if node == "a" { "N1" } else { "N2" };
+        here.answer(task("show_notice", which, "", "hi"));
+        assert_eq!(here.node.jobs[0]["parts"][0]["node"], node);
+        here.hear(
+            json!({"event": "job", "job": "job-1", "person": "p1", "state": "succeeded",
+            "parts": [{"part": "p0", "state": "succeeded", "data": {}}]}),
+        );
+        assert!(here.page().contains("The notice is on"));
+        assert_eq!(here.node.notices.len(), notices, "{node}");
+    }
+}
+
+#[test]
 fn opposite_and_unasked_marks_are_left_out() {
     let mut memory = Memory::default();
     let mut tasks = |words: &str, chosen: &[(&str, &str)]| {

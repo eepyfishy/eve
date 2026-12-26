@@ -525,6 +525,17 @@ impl Eve {
         let ended = memory.report(eef, say, brief, &self.node);
         self.kept(eef, ended);
         memory.forget(eef, &kept.note)?;
+        // A notice that shows here speaks for itself.
+        let mut parts = line["parts"].as_array().into_iter().flatten();
+        let seen = kept
+            .is
+            .tasks
+            .iter()
+            .all(|task| task.what == Do::ShowNotice && task.node == self.node)
+            && parts.all(|part| part["state"] == "succeeded");
+        if seen && state == "succeeded" {
+            return Ok(());
+        }
         self.tell(eef, person, &short)
     }
 
