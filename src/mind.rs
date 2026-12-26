@@ -223,7 +223,7 @@ fn named<T>(list: &[T], letter: char, name: &str) -> Option<usize> {
 }
 
 /// What the person wrote last.
-fn newest(memory: &Memory) -> &str {
+pub fn newest(memory: &Memory) -> &str {
     let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
     last.map_or("", |said| said.is.text.as_str())
 }
@@ -362,7 +362,7 @@ pub fn elsewhere<'a>(tasks: &'a [Task], here: &str, memory: &Memory) -> Option<&
 
 /// Whether the file or folder was spoken of at all. A small model that is
 /// told of "my notes" makes up where they are.
-fn spoken(path: &str, memory: &Memory) -> bool {
+pub fn spoken(path: &str, memory: &Memory) -> bool {
     let name = path.trim().trim_end_matches(['/', '\\']);
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let name = name.to_lowercase();
@@ -918,7 +918,7 @@ fn computers(nodes: &[(String, String, String)]) -> String {
 }
 
 /// What she can do on which computer, and how to say so.
-fn doing(can: &[Can], (here, home): (&str, Option<&str>)) -> String {
+fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> String {
     if can.is_empty() {
         return String::new();
     }
@@ -971,6 +971,15 @@ fn doing(can: &[Can], (here, home): (&str, Option<&str>)) -> String {
             senses.push_str(words);
         }
     }
+    if has(Do::TurnOn) {
+        senses.push_str(&format!(
+            "turn_on, turn_off: change one of eef's own permissions here, only when they tell you to turn \
+             just that on or off; text is which one: {}. use_camera, use_microphone: from now on eef uses \
+             another one here, only when they tell you to; text is its name. eef's permissions here now are {permissions}. When they \
+             ask whether one is on or what is allowed, asks has talk, tasks is empty and to_person says it. ",
+            crate::settings::names()
+        ));
+    }
     let writes = if can.iter().any(|can| can.tasks.contains(&Do::WriteFile)) {
         "write_file replaces the whole file. "
     } else {
@@ -1017,7 +1026,7 @@ pub fn question(
     memory: &Memory,
     nodes: &[(String, String, String)],
     can: &[Can],
-    here: (&str, Option<&str>),
+    here: (&str, Option<&str>, &str),
     now: &str,
     lives: &str,
     history: usize,

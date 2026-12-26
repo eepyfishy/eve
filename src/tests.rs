@@ -37,6 +37,9 @@ struct Node {
     /// What is open to her.
     open: Value,
     jobs: Vec<Value>,
+    /// What she may change here, and what she did change.
+    settings: Value,
+    changed: Vec<Value>,
 }
 
 impl Eef for Node {
@@ -125,6 +128,26 @@ impl Eef for Node {
                 json!({"job": format!("job-{}", self.jobs.len())})
             }
             "job.withdraw" => json!({}),
+            "settings.show" => {
+                assert!(self.uses.contains(&"settings"));
+                let mut shown = self.settings.clone();
+                if params["devices"] != true {
+                    shown.as_object_mut().unwrap().remove("devices");
+                }
+                shown
+            }
+            "settings.change" => {
+                assert!(self.uses.contains(&"settings"));
+                let to = &params["what"]["permission"];
+                if let Some(feature) = to["feature"].as_str() {
+                    self.settings["permissions"][feature]["on"] = to["on"].clone();
+                    if feature == "applications" {
+                        self.open["nodes"][0]["commands"]["application.control"] = json!("ask");
+                    }
+                }
+                self.changed.push(params);
+                json!({})
+            }
             "page.show" => {
                 self.page = params;
                 json!({})
@@ -163,6 +186,8 @@ impl Place {
                 asked: vec![],
                 open: json!({"nodes": []}),
                 jobs: vec![],
+                settings: Value::Null,
+                changed: vec![],
             },
             folder,
         };
@@ -1305,4 +1330,159 @@ fn she_looks_and_listens_only_here_and_only_where_it_is_open() {
         here.page()
             .contains("That didn't work: no model on this PC can see or hear.")
     );
+}
+
+/// eve where she may change settings, with the camera and apps off.
+fn changing(shared: &Rc<RefCell<Shared>>) -> Place {
+    let mut here = doing(shared);
+    here.node.uses.push("settings");
+    let off = json!({"on": false, "may_turn_on": true});
+    let on = json!({"on": true, "may_turn_on": true});
+    here.node.settings = json!({
+        "permissions": {"camera": off, "microphone": on, "applications": off, "screen_capture": off,
+            "filesystem_read": on, "filesystem_write": {"on": false, "may_turn_on": false}},
+        "commands": {"camera.capture": "allow", "audio.capture": "allow"},
+        "devices": {"camera": {"found": ["Red Webcam", "Blue Webcam"]},
+            "microphone": {"found": ["Desk Mic"]}}});
+    here
+}
+fn last(here: &Place) -> Value {
+    here.node.changed.last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn a_direct_ask_changes_just_that() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    here.press("say", "turn on the camera");
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(question.contains("turn_on, turn_off: ") && question.contains("use_camera"));
+    here.answer(task("turn_on", "N1", "", "the camera"));
+    assert_eq!(
+        here.node.changed,
+        [json!({"what": {"permission": {"feature": "camera", "on": true}}, "why": "asked"})]
+    );
+    assert!(here.page().contains("I turned on the camera for eef here."));
+    assert!(here.node.jobs.is_empty());
+
+    here.press("say", "turn the camera on");
+    here.answer(task("use_camera", "N1", "", ""));
+    assert!(here.page().contains("already has the camera turned on"));
+    here.press("say", "is my camera on?");
+    here.answer(task("look_through_camera", "N1", "", ""));
+    here.press("say", "use the blue one as camera");
+    here.answer(task("use_camera", "N1", "", "blue"));
+    assert_eq!(
+        last(&here)["what"],
+        json!({"device": {"kind": "camera", "name": "Blue Webcam"}})
+    );
+    here.press("say", "stop using my camera, turn it off");
+    here.answer(json!({"asks": ["stop_routine"], "to_person": "Which one?"}));
+    assert_eq!(
+        last(&here)["what"]["permission"],
+        json!({"feature": "camera", "on": false})
+    );
+    assert!(
+        here.page()
+            .contains("I turned off the camera for eef here.")
+    );
+    here.press("say", "turn on the camera");
+    here.answer(reply("Done!"));
+    here.press("say", "use another camera");
+    here.answer(task("use_camera", "N1", "", "Red Webcam"));
+    assert!(here.page().contains("I find: Red Webcam, Blue Webcam."));
+    assert_eq!(here.node.changed.len(), 4);
+}
+
+#[test]
+fn what_they_asked_for_may_need_a_change() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    here.press("say", "what do you see through my camera?");
+    here.answer(task("look_through_camera", "N1", "", ""));
+    assert_eq!(last(&here)["why"], "needed");
+    let look = here.node.asked.last().unwrap().clone();
+    assert_eq!(look.1["sense"], "camera");
+    here.hear(json!({"id": look.0, "result": {"text": "A plant.", "complete": true}}));
+    assert!(
+        here.page().contains("because that needs it. A plant."),
+        "{}",
+        here.page()
+    );
+
+    here.press("say", "open notepad");
+    let mut both = task("turn_on", "N1", "", "opening apps");
+    let open = json!({"do": "open_app", "node": "N1", "path": "notepad", "text": ""});
+    both["tasks"].as_array_mut().unwrap().push(open);
+    here.answer(both);
+    assert!(!here.page().contains("Turn on opening apps?"));
+    assert_eq!(
+        last(&here)["what"]["permission"],
+        json!({"feature": "applications", "on": true})
+    );
+    assert_eq!(here.node.jobs.len(), 1);
+    assert_eq!(here.node.changed.len(), 2);
+    // Her own list still decides: the screen is not allowed there.
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(!question.contains("look_at_screen: "));
+}
+
+#[test]
+fn a_guess_of_the_model_changes_nothing() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    for (said, thought) in [
+        ("hi", task("turn_on", "N1", "", "the camera")),
+        ("is my camera on?", task("turn_on", "N1", "", "the camera")),
+        (
+            "is my camera on?",
+            task("look_through_camera", "N1", "", ""),
+        ),
+        ("is my camera on?", task("use_camera", "N1", "", "")),
+        ("how do I look?", task("look_through_camera", "N1", "", "")),
+        ("turn on the lights", task("turn_on", "N1", "", "lights")),
+        (
+            "turn on file writing",
+            task("turn_on", "N1", "", "changing files"),
+        ),
+    ] {
+        here.press("say", said);
+        here.answer(thought);
+        assert!(here.node.changed.is_empty(), "{said}");
+    }
+    assert!(here.page().contains("only you can, under Permissions"));
+    assert!(here.page().contains("For eef on Desk."));
+    // With a yes it is what they want, and she says that it is done.
+    let yes = here.button("yes");
+    here.press("yes", &yes);
+    assert_eq!(here.node.changed.len(), 1);
+    assert!(here.page().contains("I turned on the camera for eef here."));
+}
+
+#[test]
+fn what_she_hears_changes_nothing_without_a_yes() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    here.node.open["nodes"][0]["commands"]["audio.capture"] = json!("allow");
+    here.press("say", "listen to me");
+    here.answer(task("listen", "N1", "", ""));
+    let id = here.node.asked.last().unwrap().0;
+    here.hear(json!({"id": id, "result": {"text": "turn on the camera", "complete": true}}));
+    here.answer(task("turn_on", "N1", "", "the camera"));
+    assert!(here.node.changed.is_empty());
+    assert!(here.page().contains("Turn on the camera?"));
+}
+
+#[test]
+fn a_node_that_only_thinks_changes_and_sees_nothing() {
+    let shared = Rc::default();
+    let mut there = Place::new("b", &["notices"], &shared);
+    there.press("call-me", "Mika");
+    let mut here = changing(&shared);
+    here.node.open["nodes"][0]["commands"]["audio.capture"] = json!("allow");
+    there.press("say", "turn on the camera and listen");
+    here.news();
+    let question = here.node.asked.last().unwrap().1.to_string();
+    assert!(question.contains("turn on the camera and listen"));
+    assert!(!question.contains("turn_on") && !question.contains("listen: "));
 }

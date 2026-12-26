@@ -1,6 +1,6 @@
 [package]
 name = "eve"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 license = "MIT"
 description = "eve, a continuous assistant that runs as an eef module"
@@ -14,3 +14,7 @@ opt-level = "s"
 lto = true
 strip = true
 codegen-units = 1
+
+# One of the tests is a very long conversation.
+[profile.test]
+opt-level = 1

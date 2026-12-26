@@ -60,6 +60,7 @@ fn wish(wish: &Wish) -> (String, String) {
             crate::tasks::title(tasks),
             "That is not the node you are at.".into(),
         ),
+        Wish::Change { change, on, .. } => (change.title(), format!("For eef on {on}.")),
     }
 }
 
@@ -164,6 +165,10 @@ pub fn person(
         (
             "jobs",
             "I can't ask eef to do things for you yet. To let me ask, run this here:",
+        ),
+        (
+            "settings",
+            "I can't change eef's permissions here when you ask me to. To let me, run this here:",
         ),
     ] {
         if !eve.uses.contains(what) {

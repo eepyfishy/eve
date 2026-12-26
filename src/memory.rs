@@ -3,6 +3,7 @@
 //! came from; so far that is only what was claimed, never checked.
 use crate::clock::When;
 use crate::eef::Eef;
+use crate::settings::Change;
 use crate::tasks::{Job, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,6 +89,14 @@ pub enum Wish {
     Do {
         tasks: Vec<Task>,
         texts: Vec<String>,
+    },
+    /// A setting of the node they were at, when it was not plain that they
+    /// wanted that.
+    Change {
+        change: Change,
+        node: String,
+        /// The node's name, for words.
+        on: String,
     },
 }
 

@@ -4,6 +4,7 @@
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
 use crate::memory::{By, Kept, Memory, Reminded, Wish};
+use crate::settings::{self, Change, Named, called, meant, speaks_of, told_to, told_to_use};
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
 use crate::{habits, mind, page};
@@ -36,6 +37,8 @@ pub struct Thinking {
     again: bool,
     /// The model is looking or listening for her.
     sense: Option<Do>,
+    /// What she did before that, to say with the answer.
+    first: String,
 }
 
 pub struct Eve {
@@ -59,6 +62,8 @@ pub struct Eve {
     shown: Value,
     /// How full her memory of who is here is, in percent.
     pub full: u64,
+    /// The entry that was heard and not written. Anyone may have said it.
+    heard: Option<String>,
     pub zone: Box<dyn Zone>,
     clock: fn() -> i64,
 }
@@ -88,6 +93,7 @@ impl Eve {
             running: BTreeSet::new(),
             shown: Value::Null,
             full: 0,
+            heard: None,
             zone,
             clock,
         }
@@ -219,7 +225,11 @@ impl Eve {
                 let memory = Memory::load(eef, &person)?;
                 if let Some(wish) = memory.wishes.iter().find(|wish| wish.key == value) {
                     if name == "yes" {
-                        self.grant(eef, &memory, wish)?;
+                        let say = self.grant(eef, &memory, wish)?;
+                        if matches!(wish.is, Wish::Change { .. }) {
+                            let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
+                            self.told.insert(key);
+                        }
                     }
                     memory.forget(eef, &wish.note)?;
                 }
@@ -341,6 +351,12 @@ impl Eve {
                         format!("I can't do that: {why}.")
                     }
                 })
+            }
+            Wish::Change { change, node, on } => {
+                if *node != self.node {
+                    return Ok(format!("That was for {on}. Tell me there."));
+                }
+                Ok(self.change(eef, change, false).unwrap_or_else(|why| why))
             }
         }
     }
@@ -516,6 +532,159 @@ impl Eve {
         memory.add(eef, "job", json!(Job { job, tasks })).map(drop)
     }
 
+    /// Change a setting here. An error is what to say then.
+    fn change(&self, eef: &mut dyn Eef, change: &Change, needed: bool) -> Result<String, String> {
+        change.make(eef, needed).map_err(|why| {
+            self.miss(eef, "settings.change", &why);
+            format!("I could not change that: {}.", why.trim_end_matches('.'))
+        })
+    }
+
+    /// Whether they wrote this themselves, on this node. Only then may it
+    /// change a setting without another yes.
+    fn wrote_here(&self, memory: &Memory) -> bool {
+        let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+        last.is_some_and(|said| said.is.node == self.node && self.heard.as_ref() != Some(&said.key))
+    }
+
+    fn wish_change(
+        &self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        change: Change,
+        on: &str,
+    ) -> Result<String, String> {
+        if let Some(never) = change.never() {
+            return Ok(format!("{never}."));
+        }
+        let say = format!("{}?", change.title());
+        let (node, on) = (self.node.clone(), on.to_owned());
+        memory.wish(eef, Wish::Change { change, node, on })?;
+        Ok(say)
+    }
+
+    /// Turn on what these need, when they are for here and it is off. An error
+    /// is what to say instead of doing them.
+    fn unlock(
+        &self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        tasks: &[Task],
+    ) -> Result<Vec<String>, String> {
+        let mut say = Vec::new();
+        if !self.uses.contains("settings") {
+            return Ok(say);
+        }
+        for task in tasks.iter().filter(|task| task.node == self.node) {
+            if task.what.needs().is_none() {
+                continue;
+            }
+            let shown = eef.call("settings.show", json!({})).unwrap_or_default();
+            let Some(feature) = tasks::waits(task.what, &shown) else {
+                continue;
+            };
+            let plain = match task.what {
+                // A path they never spoke of does not come this far.
+                Do::ListFolder | Do::ReadFile => true,
+                Do::OpenApp => mind::spoken(&task.path, memory),
+                _ => speaks_of(mind::newest(memory), feature),
+            };
+            let change = Change::Permission {
+                feature: feature.into(),
+                on: true,
+            };
+            if !(plain && self.wrote_here(memory)) {
+                let ask = self.wish_change(eef, memory, change, &task.on)?;
+                return Err(format!(
+                    "That needs {} for eef here. {ask}",
+                    called(feature)
+                ));
+            }
+            say.push(self.change(eef, &change, true)?);
+            if task.what.sense().is_none() && !task.what.changes() {
+                self.wait_for(eef, task.what);
+            }
+        }
+        Ok(say)
+    }
+
+    /// The coordinator hears of a permission a moment later.
+    fn wait_for(&self, eef: &mut dyn Eef, what: Do) {
+        for _ in 0..10 {
+            let open = eef.call("job.commands", json!({})).unwrap_or_default();
+            let nodes = [(self.node.clone(), String::new(), String::new())];
+            let open = tasks::open(&open, &nodes, &self.node);
+            if open.iter().any(|can| can.tasks.contains(&what)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// Change what they asked for, or ask first when that is not plain.
+    fn change_for(
+        &self,
+        eef: &mut dyn Eef,
+        memory: &Memory,
+        task: &Task,
+    ) -> Result<String, String> {
+        let words = mind::newest(memory);
+        // A small model takes "turn on the camera" for the choice of one.
+        let turns = match task.what {
+            Do::TurnOn => Some(true),
+            Do::TurnOff => Some(false),
+            _ => {
+                let feature = task.what.needs().unwrap_or_default();
+                [true, false]
+                    .into_iter()
+                    .find(|on| told_to(words, feature, *on))
+            }
+        };
+        let (change, plain) = match turns {
+            Some(on) => {
+                let Some(feature) = meant(words).or_else(|| meant(&task.text)) else {
+                    return Ok(
+                        "I can't turn that on or off. I can do it for eef's permissions here."
+                            .into(),
+                    );
+                };
+                let feature = feature.to_owned();
+                let plain = told_to(words, &feature, on);
+                (Change::Permission { feature, on }, plain)
+            }
+            _ => {
+                let kind = if task.what == Do::UseCamera {
+                    "camera"
+                } else {
+                    "microphone"
+                };
+                let first = match self.unlock(eef, memory, std::slice::from_ref(task)) {
+                    Ok(first) => first,
+                    Err(say) => return Ok(say),
+                };
+                let shown = eef.call("settings.show", json!({"devices": true}))?;
+                let name = match settings::device(&shown, kind, words) {
+                    Named::This(name) => name,
+                    Named::Unclear(say) => return Ok([first, vec![say]].concat().join(" ")),
+                };
+                let kind = kind.into();
+                let change = Change::Device { kind, name };
+                if told_to_use(words) && self.wrote_here(memory) {
+                    let say = self.change(eef, &change, false).unwrap_or_else(|why| why);
+                    return Ok([first, vec![say]].concat().join(" "));
+                }
+                (change, false)
+            }
+        };
+        if let Some(never) = change.never() {
+            return Ok(format!("{never}."));
+        }
+        if plain && self.wrote_here(memory) {
+            return Ok(self.change(eef, &change, false).unwrap_or_else(|why| why));
+        }
+        self.wish_change(eef, memory, change, &task.on)
+    }
+
     /// A notice, when this is where the person is. One that cannot be shown
     /// is still in the thread.
     fn tell(&mut self, eef: &mut dyn Eef, person: &str, say: &str) -> Result<(), String> {
@@ -611,18 +780,31 @@ impl Eve {
     ) -> Result<(), String> {
         let now = clock::words(&*self.zone, (self.clock)());
         let nodes = self.watch.words((self.clock)());
-        let can = if self.uses.contains("jobs") {
+        let mut can = if self.uses.contains("jobs") {
             // Not knowing it only means that she cannot offer it now.
             let open = eef.call("job.commands", json!({})).unwrap_or_default();
             tasks::open(&open, &nodes, &self.node)
         } else {
             vec![]
         };
+        let mut permissions = String::new();
+        // Here means where they are, also when this node only thinks for that.
+        let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+        if last.is_some_and(|said| said.is.node != self.node) {
+            for can in &mut can {
+                can.tasks.retain(|task| task.sense().is_none());
+            }
+            can.retain(|can| !can.tasks.is_empty());
+        } else if self.uses.contains("settings") {
+            let settings = eef.call("settings.show", json!({})).unwrap_or_default();
+            tasks::with_changes(&mut can, &settings, &nodes, &self.node);
+            permissions = settings::now(&settings);
+        }
         let question = mind::question(
             memory,
             &nodes,
             &can,
-            (&self.node, home(&self.here).as_deref()),
+            (&self.node, home(&self.here).as_deref(), &permissions),
             &now,
             &self.lives(memory, &nodes),
             history,
@@ -638,6 +820,7 @@ impl Eve {
             facts: mind::chosen(memory).iter().map(|f| f.key.clone()).collect(),
             again: false,
             sense: None,
+            first: String::new(),
         });
         Ok(())
     }
@@ -650,11 +833,13 @@ impl Eve {
         memory: &Memory,
         what: Do,
         key: String,
+        mut first: String,
     ) -> Result<(), String> {
         if what == Do::Listen {
             // They have to know when to speak.
-            let say = "I'm listening. Go ahead.";
-            let key = memory.say(eef, By::Eve, say, &self.node, false)?;
+            let say = format!("{first} I'm listening. Go ahead.");
+            first.clear();
+            let key = memory.say(eef, By::Eve, say.trim(), &self.node, false)?;
             self.told.insert(key);
         }
         let id = eef.begin("model.run", mind::sense(memory, what))?;
@@ -667,6 +852,7 @@ impl Eve {
             facts: vec![],
             again: false,
             sense: Some(what),
+            first,
         });
         Ok(())
     }
@@ -676,6 +862,7 @@ impl Eve {
         eef: &mut dyn Eef,
         memory: &Memory,
         what: Do,
+        first: &str,
         line: &Value,
     ) -> Result<(), String> {
         let answer = answer(line).and_then(|answer| {
@@ -694,7 +881,8 @@ impl Eve {
                 // As if they had written it, so they see what she understood.
                 Some(words) => {
                     let key = memory.say(eef, By::Person, words, &self.node, false)?;
-                    self.told.insert(key);
+                    self.told.insert(key.clone());
+                    self.heard = Some(key);
                     let memory = Memory::load(eef, &memory.person)?;
                     return self.think(eef, &memory);
                 }
@@ -707,7 +895,8 @@ impl Eve {
                     Do::LookAtScreen => "your screen",
                     _ => "the picture of your camera",
                 };
-                brief = Some(format!("I looked at {at} and told you what I saw."));
+                let looked = format!("{first} I looked at {at} and told you what I saw.");
+                brief = Some(looked.trim().into());
                 words
             }
             Ok(_) => "I looked, but I can't say what I see. Ask me again?".into(),
@@ -716,7 +905,8 @@ impl Eve {
                 format!("That didn't work: {}.", why.trim_end_matches('.'))
             }
         };
-        let key = memory.answer(eef, &say, brief, &self.node)?;
+        let say = format!("{first} {say}");
+        let key = memory.answer(eef, say.trim(), brief, &self.node)?;
         self.told.insert(key);
         Ok(())
     }
@@ -749,7 +939,7 @@ impl Eve {
             && (what == Do::Listen
                 || memory.unanswered().map(|last| &last.key) == Some(&thinking.key))
         {
-            return self.sensed(eef, &memory, what, line);
+            return self.sensed(eef, &memory, what, &thinking.first, line);
         }
         if memory.unanswered().map(|last| &last.key) != Some(&thinking.key) {
             // Another node was faster, or they wrote more meanwhile: then she
@@ -813,11 +1003,62 @@ impl Eve {
                         self.miss(eef, "routine", "the model gave a time that does not exist");
                     }
                 }
-                let mut tasks = thought.tasks(&thinking.can, &memory);
+                let (mut changes, mut tasks): (Vec<_>, Vec<_>) = thought
+                    .tasks(&thinking.can, &memory)
+                    .into_iter()
+                    .partition(|task| task.what.changes());
+                // What they said plainly is done, also when the model did not
+                // see it.
+                let words = mind::newest(&memory);
+                let here = thinking.can.iter().find(|can| can.node == self.node);
+                let here = here.filter(|can| can.tasks.contains(&Do::TurnOn));
+                if let (true, Some(here), Some(feature)) = (changes.is_empty(), here, meant(words))
+                    && let Some(on) = [true, false]
+                        .into_iter()
+                        .find(|on| told_to(words, feature, *on))
+                {
+                    changes.push(Task {
+                        what: if on { Do::TurnOn } else { Do::TurnOff },
+                        node: here.node.clone(),
+                        on: here.name.clone(),
+                        path: String::new(),
+                        text: String::new(),
+                    });
+                }
+                // What another of them needs is turned on with that one.
+                changes.retain(|change| {
+                    let feature = meant(&change.text);
+                    change.what != Do::TurnOn
+                        || feature.is_none()
+                        || !tasks.iter().any(|task| task.what.needs() == feature)
+                });
+                let mut first = Vec::new();
+                for task in &changes {
+                    first.push(self.change_for(eef, &memory, task).unwrap_or_else(|why| {
+                        self.miss(eef, "settings", &why);
+                        format!("That didn't work: {}.", why.trim_end_matches('.'))
+                    }));
+                }
+                let elsewhere = mind::elsewhere(&tasks, &self.node, &memory).is_some();
+                let looks = tasks
+                    .first()
+                    .is_some_and(|task| task.what.sense().is_some());
+                // What she would leave out below needs nothing.
+                if !elsewhere && !(looks && asked) {
+                    let one = if looks { &tasks[..1] } else { &tasks[..] };
+                    match self.unlock(eef, &memory, one) {
+                        Ok(said) => first.extend(said),
+                        Err(why) => {
+                            first.push(why);
+                            tasks.clear();
+                        }
+                    }
+                }
+                let first = first.join(" ");
                 // A small model often adds more to it, which nobody asked for.
                 match tasks.first().map(|task| task.what) {
                     Some(what) if what.sense().is_some() && !asked => {
-                        return self.sense(eef, &memory, what, thinking.key);
+                        return self.sense(eef, &memory, what, thinking.key, first);
                     }
                     _ => tasks.retain(|task| task.what.sense().is_none()),
                 }
@@ -831,7 +1072,10 @@ impl Eve {
                     // Her question would have nothing behind it.
                     say = "There is nothing to stop: you have no routines now.".into();
                 }
-                if tasks.is_empty() {
+                if tasks.is_empty() && !first.is_empty() {
+                    // What really happened, not what the model says of it.
+                    say = first;
+                } else if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.
                     let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
@@ -849,7 +1093,9 @@ impl Eve {
                 } else if let Err(why) = self.ask(eef, &memory, tasks) {
                     // Not her promise, which would be wrong now.
                     self.miss(eef, "job.propose", &why);
-                    say = format!("I can't do that: {why}.");
+                    say = format!("{first} I can't do that: {why}.").trim().into();
+                } else {
+                    say = format!("{first} {say}").trim().into();
                 }
                 let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
                 self.told.insert(key);

@@ -8,6 +8,7 @@ mod habits;
 mod memory;
 mod mind;
 mod page;
+mod settings;
 mod tasks;
 #[cfg(test)]
 mod tests;

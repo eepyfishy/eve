@@ -23,8 +23,13 @@ pub enum Do {
     LookAtScreen,
     LookThroughCamera,
     Listen,
+    TurnOn,
+    TurnOff,
+    UseCamera,
+    UseMicrophone,
 }
 
+/// What is a job, or something to see or hear.
 pub const ALL: [Do; 10] = [
     Do::ShowNotice,
     Do::ListFolder,
@@ -37,6 +42,9 @@ pub const ALL: [Do; 10] = [
     Do::LookThroughCamera,
     Do::Listen,
 ];
+
+/// What she can change where they are.
+pub const CHANGES: [Do; 4] = [Do::TurnOn, Do::TurnOff, Do::UseCamera, Do::UseMicrophone];
 
 impl Do {
     pub fn name(self) -> &'static str {
@@ -51,6 +59,10 @@ impl Do {
             Do::LookAtScreen => "look_at_screen",
             Do::LookThroughCamera => "look_through_camera",
             Do::Listen => "listen",
+            Do::TurnOn => "turn_on",
+            Do::TurnOff => "turn_off",
+            Do::UseCamera => "use_camera",
+            Do::UseMicrophone => "use_microphone",
         }
     }
     /// eef's name for it, in the lists of what eve may do.
@@ -64,6 +76,22 @@ impl Do {
             Do::LookAtScreen => "screen.capture",
             Do::LookThroughCamera => "camera.capture",
             Do::Listen => "audio.capture",
+            Do::TurnOn | Do::TurnOff | Do::UseCamera | Do::UseMicrophone => "",
+        }
+    }
+    pub fn changes(self) -> bool {
+        CHANGES.contains(&self)
+    }
+    /// The permission of eef it cannot be done without, when she may turn that
+    /// one on.
+    pub fn needs(self) -> Option<&'static str> {
+        match self {
+            Do::ListFolder | Do::ReadFile => Some("filesystem_read"),
+            Do::OpenApp => Some("applications"),
+            Do::LookAtScreen => Some("screen_capture"),
+            Do::LookThroughCamera | Do::UseCamera => Some("camera"),
+            Do::Listen | Do::UseMicrophone => Some("microphone"),
+            _ => None,
         }
     }
     /// What eefn lets the model see or hear, when it is that and no job.
@@ -121,6 +149,54 @@ pub fn open(answer: &Value, names: &[(String, String, String)], here: &str) -> V
     });
     // As many as a small model can still read.
     known.take(20).collect()
+}
+
+/// Whether this waits for a permission that is off, in eefn's answer about
+/// them, and that she may turn on.
+pub fn waits(task: Do, settings: &Value) -> Option<&'static str> {
+    let feature = task.needs()?;
+    let now = &settings["permissions"][feature];
+    (now["on"] == false && now["may_turn_on"] == true).then_some(feature)
+}
+
+/// Also what she could do here after turning on what it needs, and what she
+/// can change here.
+pub fn with_changes(
+    can: &mut Vec<Can>,
+    settings: &Value,
+    names: &[(String, String, String)],
+    here: &str,
+) {
+    let Some((_, name, _)) = names.iter().find(|(id, ..)| id == here) else {
+        return;
+    };
+    if !settings["permissions"].is_object() {
+        return;
+    }
+    let more = ALL.into_iter().filter(|task| {
+        let how = &settings["commands"][task.command()];
+        let may = if task.sense().is_some() {
+            *how == "allow"
+        } else {
+            *how != "off"
+        };
+        may && waits(*task, settings).is_some()
+    });
+    let more = more.chain(CHANGES).collect::<Vec<_>>();
+    match can.iter_mut().find(|can| can.node == here) {
+        Some(can) => {
+            for task in more {
+                if !can.tasks.contains(&task) {
+                    can.tasks.push(task);
+                }
+            }
+        }
+        None => can.push(Can {
+            node: here.into(),
+            name: name.clone(),
+            tasks: more,
+        }),
+    }
 }
 
 /// "C:\\notes.txt", "/home/me", "\\\\disk\\photos" or "~/notes", not "my notes".
@@ -207,6 +283,10 @@ impl Task {
             Do::LookAtScreen => "Look at the screen",
             Do::LookThroughCamera => "Look through the camera",
             Do::Listen => "Listen",
+            Do::TurnOn => "Turn something on",
+            Do::TurnOff => "Turn something off",
+            Do::UseCamera => "Use another camera",
+            Do::UseMicrophone => "Use another microphone",
         };
         format!("{what} on {}", self.on)
     }
@@ -214,7 +294,14 @@ impl Task {
     fn part(&self, at: usize) -> Value {
         let (capability, action, params) = match self.what {
             // Never a job: the picture or sound would be in eef's history.
-            Do::LookAtScreen | Do::LookThroughCamera | Do::Listen => ("", "", json!({})),
+            // And what she changes here goes to eefn itself.
+            Do::LookAtScreen
+            | Do::LookThroughCamera
+            | Do::Listen
+            | Do::TurnOn
+            | Do::TurnOff
+            | Do::UseCamera
+            | Do::UseMicrophone => ("", "", json!({})),
             // eef takes one line of at most 200 bytes as a title.
             Do::ShowNotice => (
                 "notify.show",
@@ -294,7 +381,7 @@ impl Task {
             Do::OpenApp => (format!("I opened {path} on {on}."), None),
             Do::MarkInUse => (format!("eef keeps its work away from {on}."), None),
             Do::MarkFree => (format!("eef may use {on} again."), None),
-            Do::LookAtScreen | Do::LookThroughCamera | Do::Listen => (String::new(), None),
+            _ => (String::new(), None),
         }
     }
 }
