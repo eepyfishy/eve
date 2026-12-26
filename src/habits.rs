@@ -9,9 +9,11 @@ use std::collections::BTreeSet;
 /// How many of their messages she looks at, and from how many on.
 const LOOK: usize = 60;
 const ENOUGH: usize = 30;
-const FACES: [&str; 12] = [
-    ":3", ":)", ":(", ":d", ":p", "xd", "^^", ";)", "<3", ":>", "owo", "uwu",
+const FACES: [&str; 15] = [
+    ":3", ":)", ":(", ":<", ":c", ":d", ":p", "xd", "^^", ";)", "<3", ":>", "owo", "ovo", "uwu",
 ];
+/// Nothing to copy.
+const SAD: [&str; 3] = [":(", ":<", ":c"];
 const LAUGHS: [&str; 11] = [
     "lol",
     "lmao",
@@ -152,9 +154,8 @@ fn seen(texts: &[&str], has: &BTreeSet<Habit>) -> Vec<Habit> {
     if enough("laughs", count(&laughs), all, 20) {
         found.push(Habit::Laughs);
     }
-    // A sad one is nothing to copy.
     let faces = texts.iter().filter_map(|text| face(text));
-    let faces = faces.filter(|face| *face != ":(").collect::<Vec<_>>();
+    let faces = faces.filter(|face| !SAD.contains(face)).collect::<Vec<_>>();
     let often = |face: &str| faces.iter().filter(|other| **other == face).count();
     let most = faces.iter().max_by_key(|face| often(face));
     if let Some(most) = most.filter(|face| enough("face", often(face), all, 15)) {
@@ -189,6 +190,10 @@ fn what_is_counted_is_what_they_do() {
     for (text, is) in [
         ("ok :3", Some(":3")),
         ("nice:3", Some(":3")),
+        ("oh no :<", Some(":<")),
+        ("it broke :C", Some(":c")),
+        ("ovo what is that", Some("ovo")),
+        ("on C: or D:", None),
         ("see you at 5:30", None),
         ("XD", Some("xd")),
         ("the letters xdr", None),
@@ -219,6 +224,10 @@ fn what_is_counted_is_what_they_do() {
     let mut mixed = vec!["Good morning, how did you sleep? I was up until late again."; 27];
     mixed.extend(["hi :3"; 3]);
     assert_eq!(seen(&mixed, &none), [], "a few times is no habit");
+    for sad in SAD {
+        let text = format!("Good morning, I was up until late again and it still broke {sad}");
+        assert_eq!(seen(&[text.as_str(); 30], &none), [], "{sad}");
+    }
     let has = BTreeSet::from([face.clone()]);
     assert_eq!(seen(&mixed, &has), [face], "but enough to keep one");
 }

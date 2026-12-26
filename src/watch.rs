@@ -198,6 +198,35 @@ impl Watch {
     }
 }
 
+/// What the computer is, which does not change.
+fn hardware(node: &Value) -> String {
+    let made = &node["hardware"];
+    let mut parts = vec![];
+    if let Some(cpu) = made["cpu_name"].as_str() {
+        let threads = made["cpu_cores"].as_u64();
+        let threads = threads.map_or(String::new(), |n| format!(" with {n} threads"));
+        parts.push(format!("processor {}{threads}", cpu.trim()));
+    }
+    // The first name is missing from an eef before 0.5.0-alpha.41.
+    let card = made["gpu_model"].as_str().filter(|name| !name.is_empty());
+    let cards = list(node, "gpus").filter_map(|card| card["name"].as_str());
+    let cards = card.map_or(cards.collect::<Vec<_>>().join(", "), str::to_owned);
+    if !cards.is_empty() {
+        parts.push(format!("graphics card {cards}"));
+    }
+    for screen in list(made, "displays") {
+        if let (Some(w), Some(h)) = (screen["width"].as_u64(), screen["height"].as_u64()) {
+            let hz = screen["refresh_hz"].as_u64();
+            let hz = hz.map_or(String::new(), |hz| format!(" at {hz} Hz"));
+            parts.push(format!("screen {w} x {h}{hz}"));
+        }
+    }
+    if let Some(system) = made["platform"].as_str() {
+        parts.push(format!("system {system}"));
+    }
+    parts.join("; ")
+}
+
 fn words(node: &Value) -> String {
     if node["connected"] != true {
         return "offline".into();
@@ -229,6 +258,10 @@ fn words(node: &Value) -> String {
             parts.push(format!("{degrees:.0} °C"));
         }
     }
+    let made = hardware(node);
+    if !made.is_empty() {
+        parts.push(format!("made of: {made}"));
+    }
     for (disk, free, total) in disks(node) {
         parts.push(format!(
             "drive {disk} {:.1} of {:.0} GB free",
@@ -237,4 +270,19 @@ fn words(node: &Value) -> String {
         ));
     }
     parts.join(", ")
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_node_is_made_of_is_said() {
+    let node = serde_json::json!({"connected": true, "gpus": [{"name": "Card 4050"}],
+        "hardware": {"cpu_name": "Chip 5 ", "cpu_cores": 8, "gpu_model": "", "platform": "windows",
+            "displays": [{"width": 1920, "height": 1080, "refresh_hz": 60}]}});
+    assert_eq!(
+        words(&node),
+        "online, made of: processor Chip 5 with 8 threads; graphics card Card 4050; \
+         screen 1920 x 1080 at 60 Hz; system windows"
+    );
+    let old = serde_json::json!({"connected": true});
+    assert_eq!(words(&old), "online");
 }
