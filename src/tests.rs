@@ -598,6 +598,17 @@ fn only_what_was_asked_for_counts() {
     here.press("say", "ugh, mornings");
     let memory = crate::memory::Memory::load(&mut here.node, &person).unwrap();
     assert_eq!(copied.facts(&memory).len(), 1);
+    // Her own name is not something they told her, but who she is to them is.
+    let hers = |text: &str| {
+        let mut told = thought("remember");
+        told.remember.clear();
+        told.myself = vec![text.into()];
+        told.facts(&memory).len()
+    };
+    assert_eq!(
+        [hers("is eve"), hers("Her name is eve."), hers("is an owl")],
+        [0, 0, 1]
+    );
 }
 
 #[test]
@@ -625,7 +636,7 @@ fn she_warns_once_about_the_nodes_and_not_when_told_to_be_quiet() {
     );
     assert!(here.page().contains("drive C: 7.8 of 378 GB free"));
 
-    let full = "C: on Desk is nearly full: 7.8 GB free.";
+    let full = "Heads up: C: on Desk is nearly full, 7.8 GB free.";
     let minutes = |here: &mut Place, count: i64, line: &Value| {
         for _ in 0..count {
             here.hear(line.clone());
@@ -650,14 +661,25 @@ fn she_warns_once_about_the_nodes_and_not_when_told_to_be_quiet() {
     minutes(&mut here, 4, &status(60.0, 31.0, false, true));
     assert_eq!(here.node.notices.len(), 2);
     minutes(&mut here, 4, &status(60.0, 31.0, false, true));
-    assert_eq!(here.node.notices[2..], ["Shelf went offline."]);
+    assert_eq!(here.node.notices[2..], ["Heads up: Shelf went offline."]);
     here.press("quiet", "memory");
     minutes(&mut here, 9, &status(60.0, 31.0, true, true));
     assert_eq!(here.node.notices.len(), 3);
     here.press("warn", "memory");
     minutes(&mut here, 2, &status(60.0, 31.0, true, true));
-    assert!(here.node.notices[3].contains("Memory on Desk"));
+    assert!(here.node.notices[3].contains("memory on Desk"));
     here.check();
+
+    // Someone who waits for an answer gets that first, then the warning.
+    minutes(&mut here, 1, &status(60.0, 16.0, true, true));
+    here.press("say", "what can you do?");
+    minutes(&mut here, 2, &status(7.8, 16.0, true, true));
+    assert_eq!(here.node.notices.len(), 4);
+    here.answer(reply("I keep your routines."));
+    minutes(&mut here, 2, &status(7.8, 16.0, true, true));
+    assert_eq!(here.node.notices[4..], [full]);
+    let page = here.page();
+    assert!(page.find("I keep your routines.") < page.rfind(full));
 
     // She can say it when asked, and forgets it when it is taken back.
     here.press("say", "how is my desk doing?");

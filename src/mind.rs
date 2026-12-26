@@ -175,7 +175,17 @@ fn copied(fact: &str, words: &str) -> bool {
 fn known(hers: &str, words: &str) -> bool {
     let (hers, words) = (hers.to_lowercase(), words.to_lowercase());
     let new = |word: &str| hers.contains(word) && !words.contains(word);
-    hers.contains(['\\', '/']) || ["program", "assistant", "computer"].into_iter().any(new)
+    // Her own name is no news to her.
+    const NAMED: [&str; 14] = [
+        "eve", "s", "is", "i", "am", "m", "she", "you", "are", "my", "her", "your", "name",
+        "called",
+    ];
+    let mut said = hers
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    said.all(|word| NAMED.contains(&word))
+        || hers.contains(['\\', '/'])
+        || ["program", "assistant", "computer"].into_iter().any(new)
 }
 
 impl Thought {

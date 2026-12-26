@@ -90,7 +90,7 @@ fn looks(node: &Value) -> Vec<Look> {
         key: format!("away {id}"),
         how: if on { How::Fine } else { How::Bad },
         lasts: 5 * MINUTE,
-        say: format!("{name} went offline."),
+        say: format!("Heads up: {name} went offline."),
     }];
     if !on {
         // Its last figures say nothing about now.
@@ -108,7 +108,10 @@ fn looks(node: &Value) -> Vec<Look> {
                 _ => How::Fine,
             },
             lasts: 0,
-            say: format!("{disk} on {name} is nearly full: {:.1} GB free.", free / GB),
+            say: format!(
+                "Heads up: {disk} on {name} is nearly full, {:.1} GB free.",
+                free / GB
+            ),
         });
     }
     if let Some((used, total)) = memory(node) {
@@ -118,7 +121,9 @@ fn looks(node: &Value) -> Vec<Look> {
             key: format!("memory {id}"),
             how: how(percent, 85.0, 92.0),
             lasts: 10 * MINUTE,
-            say: format!("Memory on {name} has been nearly full for a while: {percent:.0}%."),
+            say: format!(
+                "Heads up: memory on {name} has been nearly full for a while, {percent:.0}%."
+            ),
         });
     }
     let hottest = list(node, "gpus").filter_map(|card| card["temp_c"].as_f64());
@@ -128,7 +133,9 @@ fn looks(node: &Value) -> Vec<Look> {
             key: format!("heat {id}"),
             how: how(degrees, 80.0, 87.0),
             lasts: 5 * MINUTE,
-            say: format!("The graphics card of {name} has been hot for a while: {degrees:.0} °C."),
+            say: format!(
+                "Heads up: the graphics card of {name} has been hot for a while, {degrees:.0} °C."
+            ),
         });
     }
     looks

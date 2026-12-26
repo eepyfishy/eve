@@ -390,6 +390,11 @@ impl Eve {
         }
         for person in self.people(eef)? {
             let memory = Memory::load(eef, &person)?;
+            // In between, a warning looks like the answer to their question.
+            let waits = |last: &Kept<_>| (self.clock)() - last.at_ms < 5 * MINUTE;
+            if memory.unanswered().is_some_and(waits) {
+                continue;
+            }
             let mut warned = memory.listed(eef, "warned")?;
             let quiet = memory.listed(eef, "quiet")?;
             let (mut new, over) = self.watch.news(&warned);
