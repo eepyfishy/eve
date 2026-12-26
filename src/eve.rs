@@ -579,8 +579,9 @@ impl Eve {
         self.begin(eef, memory, last.key.clone(), mind::HISTORY)
     }
 
-    /// Where she is, for when they ask: her own folder, not what is in it.
-    fn lives(&self, nodes: &[(String, String, String)]) -> String {
+    /// Where she is. Her own folder only when they ask for it, or a small model
+    /// brings it up by itself.
+    fn lives(&self, memory: &Memory, nodes: &[(String, String, String)]) -> String {
         let files = self.here.parent().unwrap_or(&self.here);
         let folder = match files.parent() {
             Some(above) if files.ends_with("files") => above,
@@ -588,7 +589,17 @@ impl Eve {
         };
         let node = nodes.iter().find(|(id, _, _)| *id == self.node);
         let node = node.map_or("this one of them", |(_, name, _)| name.as_str());
-        format!("on {node}, in the folder {}", folder.display())
+        let asked = memory.thread.last().is_some_and(|said| {
+            let text = said.is.text.to_lowercase();
+            ["where", "folder", "directory", "path"]
+                .iter()
+                .any(|word| text.contains(word))
+        });
+        if asked {
+            format!("on {node}, in the folder {}", folder.display())
+        } else {
+            format!("on {node}")
+        }
     }
 
     fn begin(
@@ -613,7 +624,7 @@ impl Eve {
             &can,
             (&self.node, home(&self.here).as_deref()),
             &now,
-            &self.lives(&nodes),
+            &self.lives(memory, &nodes),
             history,
             &*self.zone,
         );

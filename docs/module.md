@@ -28,7 +28,7 @@ She has no network and no files but her own folder. Models and notices work only
 after `eefn modules permit eepyfishy.eve models` (and `notices`, `status`, `jobs`) on that node.
 What she may do from which node is set in eef (docs/MODULE-COMMANDS.md there).
 
-Needs eef 0.5.0-alpha.19 or newer.
+Needs eef 0.5.0-alpha.34 or newer.
 
 | File | What |
 | --- | --- |

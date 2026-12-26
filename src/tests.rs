@@ -712,6 +712,25 @@ fn task(what: &str, node: &str, path: &str, text: &str) -> Value {
 }
 
 #[test]
+fn her_folder_is_named_only_when_they_ask_for_it() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let system = |here: &Place| {
+        let question = &here.node.asked.last().unwrap().1;
+        question["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    here.press("say", "hi, who are you?");
+    assert!(system(&here).contains("a program that lives on "));
+    assert!(!system(&here).contains("in the folder"));
+    here.answer(json!({"asks": ["talk"], "to_person": "I'm eve."}));
+    here.press("say", "Where do you live?");
+    assert!(system(&here).contains("in the folder"));
+}
+
+#[test]
 fn she_asks_eef_and_tells_what_came_of_it() {
     let shared = Rc::default();
     let mut here = doing(&shared);
