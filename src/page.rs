@@ -23,7 +23,9 @@ fn view(badge: String, blocks: Vec<Value>) -> Value {
 pub fn who(names: &[(String, String)], new: bool) -> Value {
     let mut blocks = vec![json!({"type": "text",
         "text": "Hi, I'm eve. I run on your own nodes all the time, remember what you tell me and \
-                 remind you of things. What I know about you stays on your nodes."})];
+                 remind you of things. What I know about you is kept on \
+                 your nodes. The model I think with may be on another PC you chose, and that PC \
+                 can read what you write to me."})];
     if names.is_empty() || new {
         blocks.push(json!({"type": "ask", "name": "call-me",
             "label": "What should I call you?", "button": "That's me"}));
