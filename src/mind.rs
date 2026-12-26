@@ -44,7 +44,16 @@ pub struct Thought {
     pub stop_routines: Vec<String>,
     pub tasks: Vec<Chosen>,
     pub to_person: String,
+    /// What to look at now for the answer: "camera", "screen" or "no".
+    #[serde(default)]
+    pub look: String,
 }
+
+/// What she can look at, as the model calls it.
+const LOOKS: [(&str, Do); 2] = [
+    ("camera", Do::LookThroughCamera),
+    ("screen", Do::LookAtScreen),
+];
 
 /// Something to do on a computer, in the words of the lists she was shown.
 #[derive(Debug, Deserialize)]
@@ -412,6 +421,12 @@ fn known(hers: &str, words: &str) -> bool {
 }
 
 impl Thought {
+    /// What the model wants to look at first.
+    pub fn looks(&self) -> Option<Do> {
+        let named = LOOKS.iter().find(|(name, _)| *name == self.look);
+        named.map(|(_, what)| *what)
+    }
+
     fn wants(&self, what: Asks) -> bool {
         self.asks.is_empty() || self.asks.contains(&what)
     }
@@ -492,6 +507,15 @@ impl Thought {
         });
         let mut tasks = tasks.filter(|task| task.possible(can)).collect::<Vec<_>>();
         tasks.dedup();
+        // She can't delete, and a small model reads the file instead. It also
+        // likes to keep a computer free that it only does something on.
+        if crate::settings::deletes(newest(memory)) {
+            tasks.retain(|task| !task.what.on_files());
+        }
+        let marks = |task: &Task| matches!(task.what, Do::MarkInUse | Do::MarkFree);
+        if !tasks.iter().all(marks) {
+            tasks.retain(|task| !marks(task));
+        }
         tasks
     }
 
@@ -670,8 +694,23 @@ fn schema(memory: &Memory, can: &[Can]) -> Value {
     if can.is_empty() {
         return schema;
     }
+    // A field of its own, filled in each time: as one task among others, a small
+    // model often forgot it and made up what it saw.
+    let looks = LOOKS.iter().filter(|(_, what)| {
+        let mut open = can.iter().flat_map(|can| &can.tasks);
+        open.any(|task| task == what)
+    });
+    let looks = looks.map(|(name, _)| *name).collect::<Vec<_>>();
+    if !looks.is_empty() {
+        let names = [vec!["no"], looks].concat();
+        schema["properties"]["look"] = json!({"type": "string", "enum": names});
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("look"));
+        }
+    }
     // Only what is open to her now can be chosen at all.
-    let mut tasks = can.iter().flat_map(|can| &can.tasks).map(|t| t.name());
+    let tasks = can.iter().flat_map(|can| &can.tasks);
+    let mut tasks = tasks.filter(|task| !task.looks()).map(|t| t.name());
     let tasks = tasks.by_ref().collect::<std::collections::BTreeSet<_>>();
     let nodes = (1..=can.len()).map(|n| format!("N{n}"));
     let nodes = nodes.collect::<Vec<_>>();
@@ -923,7 +962,8 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
         return String::new();
     }
     let lines = can.iter().map(|can| {
-        let tasks = can.tasks.iter().map(|task| task.name());
+        let tasks = can.tasks.iter().filter(|task| !task.looks());
+        let tasks = tasks.map(|task| task.name());
         let at = if can.node == here {
             " (they are at this one)"
         } else {
@@ -951,25 +991,10 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
     };
     let has = |what| can.iter().any(|can| can.tasks.contains(&what));
     let mut senses = String::new();
-    for (what, words) in [
-        (
-            Do::LookAtScreen,
-            "look_at_screen: see once what is on their screen now, only when they ask you to look or \
-             ask about something on it. ",
-        ),
-        (
-            Do::LookThroughCamera,
-            "look_through_camera: see once what is in front of their camera now, only when they ask \
-             for that. ",
-        ),
-        (
-            Do::Listen,
+    if has(Do::Listen) {
+        senses.push_str(
             "listen: hear them for some seconds, only when they want to talk with their voice. ",
-        ),
-    ] {
-        if has(what) {
-            senses.push_str(words);
-        }
+        );
     }
     if has(Do::TurnOn) {
         senses.push_str(&format!(
@@ -978,6 +1003,41 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
              another one here, only when they tell you to; text is its name. eef's permissions here now are {permissions}. When they \
              ask whether one is on or what is allowed, asks has talk, tasks is empty and to_person says it. ",
             crate::settings::names()
+        ));
+    }
+    let empty = "\"asks\":[\"talk\"],\"forget\":[],";
+    let rest = "\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"tasks\":[],";
+    let example = |they: &str, look: &str, says: &str| {
+        format!(
+            "They: {they}\nYou: {{{empty}\"look\":\"{look}\",{rest}\"to_person\":\"{says}\"}}\n"
+        )
+    };
+    let mut looks = String::new();
+    if has(Do::LookThroughCamera) || has(Do::LookAtScreen) {
+        looks.push_str(
+            "look is not a task but a part of its own. You see nothing until look is filled in: then a picture \
+             is taken and you answer from it. Never say what you see, that you are looking or that you \
+             can't see, before that. no: they want nothing seen, also when they only talk about a \
+             camera or a screen, such as its price, whether it is on, or which one to use.\n",
+        );
+    }
+    if has(Do::LookThroughCamera) {
+        looks.push_str("camera: they want to know what is in front of their camera now, or ask again about it.\n");
+        looks.push_str(&example("whats on the webcam", "camera", ""));
+        looks.push_str(&example("can you see what im holding", "camera", ""));
+    }
+    if has(Do::LookAtScreen) {
+        looks.push_str(
+            "screen: they want you to see their screen now, or ask about something on it.\n",
+        );
+        looks.push_str(&example("what does this error say", "screen", ""));
+    }
+    if !looks.is_empty() {
+        looks.push_str(&example("my camera was cheap", "no", "Does it do the job?"));
+        looks.push_str(&example(
+            "how big is my screen",
+            "no",
+            "(what the list of their computers says)",
         ));
     }
     let writes = if can.iter().any(|can| can.tasks.contains(&Do::WriteFile)) {
@@ -1002,7 +1062,7 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
          \"to_person\":\"I asked for it.\"}}\n\
          They: restart the first computer\n\
          You: {{\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
-         \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n{folders}",
+         \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n{folders}{looks}",
         numbered('N', lines)
     )
 }
@@ -1189,7 +1249,7 @@ pub fn understand(answer: &Value) -> Result<Thought, String> {
         }
         .to_owned()
     })?;
-    if thought.to_person.trim().is_empty() {
+    if thought.to_person.trim().is_empty() && thought.looks().is_none() {
         return Err("the model answered nothing".into());
     }
     Ok(thought)

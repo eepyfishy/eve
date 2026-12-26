@@ -22,6 +22,9 @@ pub enum By {
     Eve,
 }
 
+/// In the brief of an answer that came from a picture.
+pub const LOOKED: &str = "and told you what I saw";
+
 /// One thing said in the one thread with a person.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Said {
@@ -372,6 +375,23 @@ impl Memory {
         let before = self.thread.get(newest.checked_sub(1)?)?;
         let soon = self.thread[newest].at_ms - before.at_ms < 60 * crate::clock::MINUTE;
         (soon && before.key == reminded.key).then_some(reminded)
+    }
+
+    /// Whether she looked at the screen (else through the camera) last, and
+    /// whether that was her last answer.
+    pub fn looked(&self) -> Option<(bool, bool)> {
+        let mut hers = self.thread.iter().rev();
+        let mut hers = hers
+            .by_ref()
+            .filter(|said| said.is.by == By::Eve && !said.is.tell)
+            .take(10)
+            .enumerate();
+        hers.find_map(|(at, said)| {
+            let brief = said.is.brief.as_deref()?;
+            brief
+                .contains(LOOKED)
+                .then(|| (brief.contains("at your screen"), at == 0))
+        })
     }
 
     /// The person's last words, when nobody has answered them.

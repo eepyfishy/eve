@@ -3,10 +3,10 @@
 //! remembered something, a model answered.
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
-use crate::memory::{By, Kept, Memory, Reminded, Wish};
+use crate::memory::{By, Kept, LOOKED, Memory, Reminded, Wish};
 use crate::settings::{
-    self, Change, Named, asks_state, called, meant, names_node, speaks_of, told_to, told_to_look,
-    told_to_use, wants_sense,
+    self, Change, Named, asks_state, called, looks_again, may_want_a_look, meant, names_node,
+    only_names, speaks_of, told_to, told_to_look, told_to_use, wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
@@ -907,7 +907,7 @@ impl Eve {
                     Do::LookAtScreen => "your screen",
                     _ => "the picture of your camera",
                 };
-                let looked = format!("{first} I looked at {at} and told you what I saw.");
+                let looked = format!("{first} I looked at {at} {LOOKED}.");
                 brief = Some(looked.trim().into());
                 words
             }
@@ -1067,9 +1067,24 @@ impl Eve {
                         text: String::new(),
                     });
                 }
-                let look = match told_to_look(words) {
+                let looked = memory.looked();
+                // A model that gives the note of an earlier look for an answer
+                // did not look now.
+                let copies = thought.to_person.contains(LOOKED);
+                let look = match told_to_look(words).or_else(|| only_names(words)) {
+                    None if changes.is_empty()
+                        && (copies || looks_again(words, looked.is_some_and(|(_, last)| last))) =>
+                    {
+                        let screen = looked.is_some_and(|(screen, _)| screen);
+                        Some(if screen {
+                            Do::LookAtScreen
+                        } else {
+                            Do::LookThroughCamera
+                        })
+                    }
                     Some("camera") => Some(Do::LookThroughCamera),
                     Some(_) => Some(Do::LookAtScreen),
+                    None if changes.is_empty() && may_want_a_look(words) => thought.looks(),
                     None => None,
                 };
                 let can = thinking.can.iter().find(|can| can.node == self.node);
@@ -1196,7 +1211,10 @@ impl Eve {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.
                     let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
-                    if thought.wants_done(&memory) && !asks {
+                    if thought.wants_done(&memory) && settings::deletes(words) {
+                        say = "I can't delete anything on your computers. Nothing was changed."
+                            .into();
+                    } else if thought.wants_done(&memory) && !asks {
                         self.miss(eef, "task", "the model chose something that is not open");
                         say = "I did nothing. Either that is turned off for me there, or I got \
                                it wrong. Which computer, and what exactly?"

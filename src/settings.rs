@@ -125,6 +125,13 @@ fn has(words: &[String], one: &str) -> bool {
     words.windows(one.len()).any(|some| some == one)
 }
 
+/// Whether it is an order to delete something.
+pub fn deletes(text: &str) -> bool {
+    let words = split(text);
+    let verbs = ["delete", "remove", "erase", "del", "trash"];
+    orders(text, &words, &verbs)
+}
+
 /// Whether they name this node.
 pub fn names_node(text: &str, node: &str) -> bool {
     !split(node).is_empty() && has(&split(text), node)
@@ -212,6 +219,86 @@ pub fn wants_sense(text: &str, feature: &str) -> bool {
         _ => return false,
     };
     speaks_of(text, feature) && !told_to_use(text) && with.iter().any(|word| has(&words, word))
+}
+
+/// "now what do you see", "again?": to look once more with what was looked
+/// through last. `right_after` a look, less is enough.
+pub fn looks_again(text: &str, right_after: bool) -> bool {
+    let words = split(text);
+    let one_of = |words: &[String], of: &[&str]| words.iter().all(|w| of.contains(&w.as_str()));
+    let small = [
+        "now", "and", "ok", "so", "right", "rn", "here", "there", "again", "please", "eve", "hey",
+        "me", "this", "it", "then",
+    ];
+    let kept = words.iter().filter(|word| !small.contains(&word.as_str()));
+    let kept = kept.map(String::as_str).collect::<Vec<_>>().join(" ");
+    let sees = [
+        "what do you see",
+        "what do u see",
+        "what can you see",
+        "what can u see",
+        "what you see",
+        "what u see",
+        "do you see",
+        "do u see",
+        "can you see",
+        "can u see",
+        "look",
+    ];
+    let more = ["again", "now", "look", "what about", "how about"];
+    let more = words.len() <= 5
+        && more.iter().any(|word| has(&words, word))
+        && one_of(
+            &words,
+            &[&small[..], &["look", "what", "about", "how", "try"]].concat(),
+        );
+    sees.contains(&kept.as_str()) && (kept != "look" || right_after) || right_after && more
+}
+
+/// "cam?": only the thing itself.
+pub fn only_names(text: &str) -> Option<&'static str> {
+    match split(text).as_slice() {
+        [one] | [_, one] if ["cam", "camera", "webcam"].contains(&one.as_str()) => Some("camera"),
+        [one] | [_, one] if ["screen", "monitor"].contains(&one.as_str()) => Some("screen_capture"),
+        _ => None,
+    }
+    .filter(|_| {
+        let words = split(text);
+        words.len() == 1 || ["my", "the"].contains(&words[0].as_str())
+    })
+}
+
+/// Whether a model may take this as a wish to be seen: it speaks of a camera
+/// or a screen, or asks for something. "I took a nice photo" does neither.
+pub fn may_want_a_look(text: &str) -> bool {
+    const ASKS: [&str; 24] = [
+        "what", "whats", "who", "whos", "which", "where", "wheres", "how", "why", "look", "see",
+        "watch", "read", "describe", "tell", "check", "can", "could", "do", "does", "is", "are",
+        "again", "peek",
+    ];
+    const SEEN: [&str; 8] = [
+        "camera",
+        "cam",
+        "webcam",
+        "screen",
+        "monitor",
+        "display",
+        "\u{0e01}\u{0e25}\u{0e49}\u{0e2d}\u{0e07}",
+        "\u{0e08}\u{0e2d}",
+    ];
+    let words = split(text);
+    let lower = text.to_lowercase();
+    if words.len() > 25 || negated(&words) {
+        return false;
+    }
+    lower.contains(['?', '\u{ff1f}'])
+        || SEEN.iter().any(|word| {
+            // Without spaces between words it may stand anywhere.
+            has(&words, word) || !word.is_ascii() && lower.contains(word)
+        })
+        || words
+            .first()
+            .is_some_and(|word| ASKS.contains(&word.as_str()))
 }
 
 /// What they plainly want looked at now: "whats on my screen?", "look through
@@ -316,7 +403,8 @@ pub fn speaks_of(text: &str, feature: &str) -> bool {
         "microphone" => &["listen", "hear", "mic", "microphone", "voice"],
         _ => return false,
     };
-    let short = words.len() <= 25 && !text.trim().contains('\n');
+    // Many send one thought in two lines; more than that is something pasted.
+    let short = words.len() <= if text.trim().contains('\n') { 10 } else { 25 };
     short && !negated(&words) && !only_asks(&words) && plain.iter().any(|word| has(&words, word))
 }
 
@@ -488,6 +576,36 @@ mod tests {
         ] {
             assert_eq!(wants_sense(text, feature), wants, "{text}");
         }
+        for (text, may) in [
+            ("my cam\nwhats in it", true),
+            ("what am i holding", true),
+            ("again", true),
+            ("มีอะไรอยู่หน้ากล้อง", true),
+            ("i took a nice photo today", false),
+            ("good morning", false),
+            ("dont look at my cam", false),
+        ] {
+            assert_eq!(may_want_a_look(text), may, "{text}");
+        }
+        for (text, after, again) in [
+            ("now what do you see", false, true),
+            ("what can u see rn", false, true),
+            ("again", true, true),
+            ("again", false, false),
+            ("and now?", true, true),
+            ("what about now", true, true),
+            ("ok", true, false),
+            ("what", true, false),
+            ("look, i dont care", true, false),
+            ("what do you see in him", false, false),
+            ("see you later", true, false),
+        ] {
+            assert_eq!(looks_again(text, after), again, "{text}");
+        }
+        assert_eq!(only_names("cam?"), Some("camera"));
+        assert_eq!(only_names("my screen"), Some("screen_capture"));
+        assert_eq!(only_names("cheap cam"), None);
+        assert!(speaks_of("my cam\nwhats in it", "camera"));
         for (text, looks) in [
             ("what do you see through my camera?", Some("camera")),
             ("look through my camera", Some("camera")),
@@ -508,6 +626,8 @@ mod tests {
         ] {
             assert_eq!(told_to_look(text), looks, "{text}");
         }
+        assert!(deletes("please delete C:\\a.txt"));
+        assert!(!deletes("read C:\\delete.txt"));
         assert!(names_node("whats on the screen of my Shelf", "Shelf"));
         assert!(!names_node("whats on my screen", "Shelf"));
         assert_eq!(asks_state("is my camera on?"), Some("camera"));

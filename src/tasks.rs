@@ -47,6 +47,11 @@ pub const ALL: [Do; 10] = [
 pub const CHANGES: [Do; 4] = [Do::TurnOn, Do::TurnOff, Do::UseCamera, Do::UseMicrophone];
 
 impl Do {
+    /// Chosen in a part of its own (mind::Thought::look).
+    pub fn looks(self) -> bool {
+        matches!(self, Self::LookAtScreen | Self::LookThroughCamera)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Do::ShowNotice => "show_notice",

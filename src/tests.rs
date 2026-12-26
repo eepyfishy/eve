@@ -1277,11 +1277,16 @@ fn she_looks_and_listens_only_here_and_only_where_it_is_open() {
     let choice = &question["schema"]["properties"]["tasks"]["items"]["properties"];
     assert_eq!(
         choice["do"]["enum"],
-        json!(["list_folder", "listen", "look_at_screen", "read_file"])
+        json!(["list_folder", "listen", "read_file"])
     );
+    // Looking is a part of its own that is always filled in.
+    let look = &question["schema"]["properties"]["look"]["enum"];
+    assert_eq!(*look, json!(["no", "screen"]));
+    let required = question["schema"]["required"].as_array().unwrap();
+    assert!(required.contains(&json!("look")));
     assert_eq!(choice["node"]["enum"], json!(["N1"]));
     let system = question["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("look_at_screen: ") && !system.contains("look_through_camera"));
+    assert!(system.contains("screen: they want") && !system.contains("camera: they want"));
 
     here.answer(task("look_at_screen", "N1", "", ""));
     assert!(here.node.jobs.is_empty());
@@ -1461,6 +1466,32 @@ fn to_look_is_not_to_choose_a_camera() {
     let look = here.node.asked.last().unwrap().0.clone();
     here.hear(json!({"id": look, "result": {"text": "A plant.", "complete": true}}));
 
+    // In words no rule knows, the model says so itself.
+    here.node.settings["permissions"]["camera"]["on"] = json!(false);
+    here.press("say", "my cam\nwhats in it");
+    here.answer(json!({"to_person": "", "look": "camera"}));
+    let look = here.node.asked.last().unwrap().clone();
+    assert_eq!(look.1["sense"], "camera");
+    here.hear(json!({"id": look.0, "result": {"text": "A cup.", "complete": true}}));
+    here.node.settings["permissions"]["camera"]["on"] = json!(true);
+
+    here.node.open["nodes"][0]["commands"]["camera.capture"] = json!("allow");
+    here.press("say", "and now?");
+    here.answer(reply(
+        "I looked at the picture of your camera and told you what I saw.",
+    ));
+    let look = here.node.asked.last().unwrap().clone();
+    assert_eq!(look.1["sense"], "camera");
+    here.hear(json!({"id": look.0, "result": {"text": "Two cups.", "complete": true}}));
+    assert!(!here.page().contains("told you what I saw"));
+
+    here.press("say", "i took a nice photo today");
+    let before = here.node.asked.len();
+    here.answer(json!({"to_person": "Of what?", "look": "camera"}));
+    assert_eq!(here.node.asked.len(), before, "nobody asked her to look");
+    assert!(here.page().contains("Of what?"));
+
+    here.node.open["nodes"][0]["commands"]["camera.capture"] = json!("off");
     // A model that only says it looked is not believed: nothing is open here.
     here.press("say", "what do you see through my camera?");
     here.answer(reply("I see a room with a desk."));
