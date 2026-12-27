@@ -227,11 +227,26 @@ fn hardware(node: &Value) -> String {
     parts.join("; ")
 }
 
+/// Why it went or is about to, as it said itself.
+fn leaving(node: &Value) -> Option<&'static str> {
+    Some(match node["leaving"].as_str()? {
+        "restart" => "restarting eef, back in a moment",
+        "update" => "restarting to update eef, back in a moment",
+        "stop" => "eef was closed there",
+        "computer" => "the whole computer is restarting",
+        _ => return None,
+    })
+}
+
 fn words(node: &Value) -> String {
     if node["connected"] != true {
-        return "offline".into();
+        let why = leaving(node).map_or(String::new(), |why| format!(" ({why})"));
+        return format!("offline{why}");
     }
     let mut parts = vec!["online".to_owned()];
+    if node["leaving"] == "computer" {
+        parts.push("restarts very soon".into());
+    }
     if let Some(cpu) = node["cpu"].as_f64() {
         parts.push(format!("CPU {:.0}%", cpu * 100.0));
     }
@@ -285,4 +300,11 @@ fn what_a_node_is_made_of_is_said() {
     );
     let old = serde_json::json!({"connected": true});
     assert_eq!(words(&old), "online");
+    let gone = serde_json::json!({"connected": false, "leaving": "update"});
+    assert_eq!(
+        words(&gone),
+        "offline (restarting to update eef, back in a moment)"
+    );
+    let soon = serde_json::json!({"connected": true, "leaving": "computer"});
+    assert_eq!(words(&soon), "online, restarts very soon");
 }
