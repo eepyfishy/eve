@@ -301,6 +301,63 @@ fn one_conversation_that_outlives_a_restart() {
 }
 
 #[test]
+fn a_changed_mind_leaves_one_reminder_and_a_password_is_not_kept() {
+    NOW.set(FRIDAY);
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let study = |title: &str, at: &str| {
+        json!({"title": title, "say": "Time to study.", "at": at,
+        "on_date": "2026-12-28"})
+    };
+    let kinds = |kind: &str| {
+        let shared = shared.borrow();
+        let notes = shared.notes.values().flatten();
+        let notes = notes.filter(|note| note["change"]["kind"] == kind);
+        notes
+            .map(|note| note["change"]["data"].to_string())
+            .collect::<Vec<_>>()
+    };
+    for (words, routines, at) in [
+        (
+            "remind me to study on monday at 6",
+            vec![("Study reminder", "18:00")],
+            vec!["18:00"],
+        ),
+        (
+            "actually make it 7",
+            vec![("Study", "19:00"), ("Study", "18:00")],
+            vec!["19:00"],
+        ),
+        (
+            "and study at 9 too",
+            vec![("Study", "21:00")],
+            vec!["19:00", "21:00"],
+        ),
+    ] {
+        NOW.set(now() + MINUTE);
+        here.press("say", words);
+        let mut thought = reply("Is that right?");
+        thought["asks"] = json!(["remind_once"]);
+        let routines = routines.into_iter().map(|(title, at)| study(title, at));
+        thought["routines"] = routines.collect();
+        here.answer(thought);
+        let wishes = kinds("wish");
+        assert_eq!(wishes.len(), at.len(), "{words}: {wishes:?}");
+        assert!(at.iter().zip(&wishes).all(|(at, wish)| wish.contains(at)));
+    }
+    here.press("say", "my password for the bank is Hunter22, keep it safe");
+    let mut thought = reply("Noted.");
+    thought["asks"] = json!(["remember"]);
+    thought["remember"] = json!(["Password for the bank is Hunter22"]);
+    here.answer(thought);
+    assert!(kinds("fact").is_empty());
+    assert!(!kinds("said").concat().contains("Hunter22"));
+    assert!(here.page().contains("I don't keep passwords"));
+    assert!(here.eve.thinking.is_none(), "it is answered");
+}
+
+#[test]
 fn a_routine_starts_only_after_a_yes_and_then_goes_on() {
     NOW.set(FRIDAY);
     let shared: Rc<RefCell<Shared>> = Rc::default();

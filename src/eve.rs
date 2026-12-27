@@ -802,6 +802,8 @@ impl Eve {
         history: usize,
     ) -> Result<(), String> {
         let now = clock::words(&*self.zone, (self.clock)());
+        let left = clock::to_new_year(&*self.zone, (self.clock)());
+        let now = format!("{now}, and New Year's Day is in {left} days");
         let nodes = self.watch.words((self.clock)());
         let mut can = if self.uses.contains("jobs") {
             // Not knowing it only means that she cannot offer it now.
@@ -994,6 +996,9 @@ impl Eve {
                 let mut wishes =
                     thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
+                for old in mind::replaced(&memory, &mut wishes) {
+                    memory.forget(eef, &old.note)?;
+                }
                 let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
                 for wish in wishes {
                     let possible = match &wish {
@@ -1205,6 +1210,17 @@ impl Eve {
                 // What she did not see she says nothing about.
                 if let Some(why) = blind {
                     say = why;
+                }
+                if thought.keeps_secret(&memory) {
+                    // Nor in the conversation.
+                    if let Some(last) = memory.unanswered() {
+                        memory.forget(eef, &last.note)?;
+                        memory.say(eef, By::Person, "(a password)", &last.is.node, false)?;
+                    }
+                    say =
+                        "I don't keep passwords or card numbers, so I took that out of our chat. \
+                           A password manager is the right place for it."
+                            .into();
                 }
                 if !times.is_empty() {
                     say = format!("{say} ({})", times.join(", "));

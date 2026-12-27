@@ -166,6 +166,13 @@ pub fn words(zone: &dyn Zone, utc_ms: i64) -> String {
     )
 }
 
+/// Small models count days badly.
+pub fn to_new_year(zone: &dyn Zone, utc_ms: i64) -> i64 {
+    let today = zone.local(utc_ms).div_euclid(DAY);
+    let year = date(today).0;
+    (1..).find(|days| date(today + days).0 != year).unwrap_or(0)
+}
+
 /// When something happens: on some weekdays at a time, or once on a date.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct When {

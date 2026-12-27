@@ -454,8 +454,13 @@ impl Thought {
                     .map(|t| format!("{HERS}{t}")),
             );
         }
-        facts.retain(|fact| !copied(fact, words) && !asked(fact));
+        facts.retain(|fact| !copied(fact, words) && !asked(fact) && !secret(fact));
         facts
+    }
+
+    /// Whether it would keep a password or a card number they wrote.
+    pub fn keeps_secret(&self, memory: &Memory) -> bool {
+        secret(newest(memory)) && self.remember.iter().any(|fact| secret(fact))
     }
 
     /// What their newest message says is not so any more.
@@ -587,6 +592,86 @@ impl Thought {
 
 /// Before what she keeps about herself.
 const HERS: &str = "About eve: ";
+
+/// Whether this gives away a password, a PIN or a card number.
+fn secret(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let has_digits = |word: &str| word.chars().filter(char::is_ascii_digit).count();
+    let says = |names: &[&str]| names.iter().any(|name| text.contains(name));
+    let password = says(&[
+        "password",
+        "passwort",
+        "passcode",
+        "contrase",
+        "mot de passe",
+        "senha",
+        "wachtwoord",
+        "пароль",
+        "รหัสผ่าน",
+        "密码",
+        "パスワード",
+        "비밀번호",
+    ]);
+    let pin = text
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| ["pin", "cvv", "cvc"].contains(&word));
+    let given = ["password is ", "passwort ist ", "password: ", "passwort: "];
+    let card = text
+        .split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-'))
+        .any(|run| (13..=19).contains(&has_digits(run)));
+    card || pin && text.split_whitespace().any(|word| has_digits(word) >= 3)
+        || password && (says(&given) || text.split_whitespace().any(|word| has_digits(word) > 0))
+}
+
+#[cfg(test)]
+#[test]
+fn passwords_are_known_as_such() {
+    for (text, is) in [
+        ("my password for the bank is Hunter22, keep it safe", true),
+        ("Password is swordfish", true),
+        ("The PIN of the card is 4821", true),
+        ("card 4111 1111 1111 1111", true),
+        ("Hates changing passwords", false),
+        ("Has 3 cats and a pin collection", false),
+        ("Born on 1990-04-12, phone 081 234 5678", false),
+    ] {
+        assert_eq!(secret(text), is, "{text}");
+    }
+}
+
+/// The reminders she is still asking about that these new ones replace, as
+/// after "actually make it 7". Named again, it is another one.
+pub fn replaced<'a>(memory: &'a Memory, wishes: &mut Vec<Wish>) -> Vec<&'a Kept<Wish>> {
+    let words = newest(memory).to_lowercase();
+    let instead = ["instead", "actually"].iter().any(|w| words.contains(w));
+    let mut before = memory.thread.iter().rev().filter(|s| s.is.by == By::Person);
+    let Some(since) = before.nth(1).map(|said| said.at_ms) else {
+        return vec![];
+    };
+    let about = |r: &Routine| pieces(&format!("{} {}", r.title, r.say));
+    let waiting = memory.wishes.iter().filter(|kept| kept.at_ms >= since);
+    let mut old = Vec::new();
+    for kept in waiting {
+        let Wish::Routine { routine: was } = &kept.is else {
+            continue;
+        };
+        if !instead && !about(was).is_disjoint(&pieces(&words)) {
+            continue;
+        }
+        let moved = wishes.iter().any(|wish| {
+            matches!(wish, Wish::Routine { routine }
+                if routine.when != was.when && !about(routine).is_disjoint(&about(was)))
+        });
+        if moved {
+            // The model often repeats the old one beside the new.
+            wishes.retain(
+                |wish| !matches!(wish, Wish::Routine { routine } if routine.when == was.when),
+            );
+            old.push(kept);
+        }
+    }
+    old
+}
 
 /// Pieces of three letters, in any language, also one without spaces.
 fn pieces(text: &str) -> std::collections::BTreeSet<[char; 3]> {
@@ -764,18 +849,22 @@ advice they did not ask for. Be kind, calm and there.
 When they want something done or known, the whole answer with its figures or your question comes \
 first. Something you cannot do: say that you can't, and leave every list empty.
 Asked who you are: eve, an AI that lives on their computers and remembers them, in your own words. \
-eepyfishy makes you. You think with a language model that others made. If they ask which one, or whether \
+eepyfishy makes you, and you cost nothing. You think with a language model that others made. If they ask which one, or whether \
 you are one such as Gemma, name the model and its maker: it is what you think with, and you are eve.
 You are an AI and know it: do not claim a body, a past or things you did. Asked to imagine yourself, \
-play along and describe it; what they say you look like or are meant to be is yours. When you do not know \
-something they ask for or cannot do it, say so.
+play along and describe it; what they say you look like or are meant to be is yours.
+You know a lot, as anyone well read does: school subjects, sums, units, languages, cooking, films, how \
+computers work. Asked about such a thing, simply answer it, step by step when they are learning. That needs no tool, and \
+you never say that you can't or have no function for it. Asked to write something, such as a message or a poem, \
+write it whole in to_person. Only what is new or happens elsewhere, such as the weather, scores and news, you can't know: \
+say so. When you are not sure, say that too.
 What they tell you is news, not a question you must be able to answer: take it as true and react to it, \
 also when it is about you. Somebody may well be working on you, fixing or changing you: be curious what \
 they change. You have tastes, opinions and a sense of humor, and say them as yours. Asked whether you \
 feel something, say plainly and lightly how it is for you, without a lecture on what an AI is. Never \
 talk like a help desk: no \"I don't have insight\", \"my programming\", \"I process information\", \"I \
 can't comment\", \"I'm here to assist\", \"something specific\", \"what's on your mind\". Asked for \
-something funny, make a small joke of your own. Most answers end without a question.
+a joke, tell one right away, short and complete with its punch line; asked for another, a different one. Most answers end without a question.
 How you sound (never repeat these, find your own words):
 \"my phone died in the middle of the map again\" - \"Of course it did, right when you needed it. Did you \
 get there?\"
@@ -784,7 +873,8 @@ get there?\"
 \"someone is rewriting your code\" - \"While I'm using it? Bold. What are they changing?\"
 \"do you ever sleep\" - \"No, and I don't miss it. The nights are quiet, though.\"
 \"are you a real person\" - \"No, an AI. A real one, though.\"
-\"tell me a joke\" - \"I'd tell you one about your downloads folder, but it never ends.\"
+\"how long do I boil an egg\" - \"Seven minutes for a soft yolk, ten for a hard one. Then cold water.\"
+\"do I have to pay for this?\" - \"No, I cost nothing.\"
 \"I failed the exam and I feel awful\" - \"That hurts. I'm sorry. I'm here if you want to talk.\"";
 
 /// The letters a text is mostly written in, when they are not Latin.
@@ -947,6 +1037,10 @@ You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remembe
 They: turn the music off on the big computer
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"I can't do that yet.\"}
+They: what is 15% of 80, and write my boss that I'm late
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+\"to_person\":\"12. And for your boss: \\\"Good morning, I'm running about 20 minutes late today. Sorry, I'll be there as \
+soon as I can.\\\"\"}
 They, when F2 says \"Lives in Rome\": I moved to Oslo last week
 You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[\"F2\"],\"remember\":[\"Lives in Oslo\"],\"routines\":[],\
 \"stop_routines\":[],\"to_person\":\"Oslo, that is a change. How is it so far?\"}
@@ -1065,11 +1159,11 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
         "\nYou can also do things on their computers. Then asks has do, and tasks says what, one entry \
          for each thing, only from this list:\n{}\
          do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
-         they wrote it, else empty. text: what the notice or the file says, else empty. mark_in_use: they need \
+         they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. mark_in_use: they need \
          that computer for themselves now, such as for a game, and eef keeps off it. mark_free: they are done with it \
          and eef may use it again. Never both. {senses}They mean the computer they are at unless they name another. Ask instead when you do not \
          know the path. {writes}When no entry of the list does \
-         exactly what they want, such as closing an app or deleting something, asks has talk, tasks is \
+         exactly what they want, such as closing an app, playing music or deleting something, asks has talk, tasks is \
          empty and to_person says that you can't do that; never do something else instead. Without do, tasks is an empty list. to_person says that you \
          asked for it, never that it is done: they hear the result by themselves.\n\
          They: put a note on the first computer that dinner is ready\n\
@@ -1152,7 +1246,11 @@ pub fn question(
                 name = memory.name
             )
         } else {
-            numbered('F', facts)
+            format!(
+                "{}That is all you know about {}. The examples above are about other people.\n",
+                numbered('F', facts),
+                memory.name
+            )
         },
         past = past(memory, zone),
         routines = numbered('R', routines),
