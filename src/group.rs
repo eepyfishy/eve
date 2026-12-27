@@ -220,6 +220,7 @@ fn said(answer: &Value) -> Result<String, String> {
 
 /// Her words, without the name a small model puts in front.
 fn plain(text: &str) -> String {
+    let text = mind::typed(text);
     let text = text.trim();
     let head = text.get(..4).unwrap_or_default().to_lowercase();
     let text = if head == "eve:" { &text[4..] } else { text };

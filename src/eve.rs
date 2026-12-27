@@ -6,8 +6,8 @@ use crate::eef::{Eef, answer};
 use crate::group::Groups;
 use crate::memory::{By, Kept, LOOKED, Memory, Reminded, Wish};
 use crate::settings::{
-    self, Change, Named, asks_state, called, looks_again, may_want_a_look, meant, names_node,
-    only_names, speaks_of, told_to, told_to_look, told_to_use, wants_sense,
+    self, Change, Named, asks_figures, asks_state, called, looks_again, may_want_a_look, meant,
+    names_node, only_names, speaks_of, told_to, told_to_look, told_to_use, wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
@@ -80,6 +80,42 @@ fn home(here: &std::path::Path) -> Option<String> {
         .into_iter()
         .find_map(|below| path.find(below))?;
     Some(path[..end].into())
+}
+
+/// The drives and the heat, out of how a node is in words.
+fn figures(name: &str, how: &str) -> Option<String> {
+    let is = |part: &&str| part.starts_with("drive ") || part.ends_with("\u{b0}C");
+    let parts = how.split(", ").filter(is).map(|part| {
+        if part.ends_with('C') {
+            format!("graphics card at {part}")
+        } else {
+            part.to_owned()
+        }
+    });
+    let parts = parts.collect::<Vec<_>>().join(", ");
+    (!parts.is_empty()).then(|| format!("{name}: {parts}."))
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_figures_they_ask_for_are_said() {
+    let how = "online, CPU 5%, graphics card 4%, 60 \u{b0}C, drive C: 300.0 of 900 GB free";
+    let is = "Desk: graphics card at 60 \u{b0}C, drive C: 300.0 of 900 GB free.";
+    assert_eq!(figures("Desk", how).as_deref(), Some(is));
+    assert_eq!(figures("Desk", "offline"), None);
+    for (text, asks) in [
+        ("is my disk full", true),
+        ("how much space do i have left", true),
+        ("is my gpu too hot", true),
+        ("what is using my disk", false),
+        ("i need more space for myself", false),
+        ("how do i free up space", false),
+        ("whats eating my ram", false),
+        ("why is space black", false),
+        ("how hot is the sun", false),
+    ] {
+        assert_eq!(asks_figures(text), asks, "{text}");
+    }
 }
 
 impl Eve {
@@ -1040,6 +1076,7 @@ impl Eve {
                 let mut wishes =
                     thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
+                let wishes_kept = wishes.clone();
                 for old in mind::replaced(&memory, &mut wishes) {
                     memory.forget(eef, &old.note)?;
                 }
@@ -1185,6 +1222,18 @@ impl Eve {
                         }
                     }
                 }
+                let vague = !thought.to_person.contains(|c: char| c.is_ascii_digit());
+                let figures = if asks_figures(words)
+                    && (vague || !tasks.is_empty() || thought.wants_done(&memory))
+                {
+                    let at = other.or(nodes.iter().find(|(id, ..)| *id == self.node));
+                    at.and_then(|(_, name, how)| figures(name, how))
+                } else {
+                    None
+                };
+                if figures.is_some() {
+                    tasks.clear();
+                }
                 let state = here.and_then(|_| asks_state(words));
                 if state.is_some() {
                     changes.clear();
@@ -1257,11 +1306,13 @@ impl Eve {
                     }
                     _ => tasks.retain(|task| task.what.sense().is_none()),
                 }
-                let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
+                let mut say = mind::typed(&thought.to_person);
+                say = mind::unlabelled(&say, memory.manner.as_deref());
                 say = mind::named_plainly(&say, &memory, &thinking.facts);
                 if !forgets.is_empty() {
                     // Exactly what goes, and that it has not gone yet.
-                    if !say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']) {
+                    let one = say.trim_end_matches(['?', '\u{ff1f}', '\u{61f}', ' ']);
+                    if one == say.trim_end() || one.contains(['.', '!', '?', '\u{3002}']) {
                         say = "Shall I forget this?".into();
                     }
                     say = format!("{say} ({})", forgets.join(", "));
@@ -1281,6 +1332,14 @@ impl Eve {
                            A password manager is the right place for it."
                             .into();
                 }
+                if thought.forgets_all(&wishes_kept) {
+                    // Never a question with nothing behind it.
+                    self.sure = self.person.as_ref() == Some(&memory.person);
+                    say = "To make me forget everything about you, press \"Forget everything\" at the \
+                           bottom of this page. That can't be undone. If you mean only one thing, tell \
+                           me which."
+                        .into();
+                }
                 if !times.is_empty() {
                     say = format!("{say} ({})", times.join(", "));
                 }
@@ -1293,6 +1352,8 @@ impl Eve {
                 if tasks.is_empty() && !first.is_empty() {
                     // What really happened, not what the model says of it.
                     say = first;
+                } else if let Some(figures) = figures {
+                    say = figures;
                 } else if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.

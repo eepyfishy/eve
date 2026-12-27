@@ -277,6 +277,30 @@ pub fn only_names(text: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether they ask for a figure she has already: room on a drive or heat.
+pub fn asks_figures(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    let room = any(&["disk", "disks", "drive", "drives", "ssd", "storage"])
+        || any(&["space"]) && any(&["left", "my", "free", "enough", "have"]);
+    let heat = any(&["hot", "overheating", "temperature", "temp", "temps"])
+        && any(&["gpu", "cpu", "pc", "computer", "laptop", "card", "node"]);
+    crate::mind::asked(text)
+        && words.len() <= 14
+        && !how_to(&words)
+        && (room || heat)
+        && !any(&[
+            "using", "uses", "taking", "takes", "eating", "should", "buy",
+        ])
+}
+
+/// "How do I make letters bigger on the screen?" wants to know something.
+fn how_to(words: &[String]) -> bool {
+    words.iter().zip(words.iter().skip(1)).any(|(how, then)| {
+        how == "how" && ["do", "to", "can", "would", "should"].contains(&then.as_str())
+    })
+}
+
 /// Whether a model may take this as a wish to be seen: it speaks of a camera
 /// or a screen, or asks for something. "I took a nice photo" does neither.
 pub fn may_want_a_look(text: &str) -> bool {
@@ -297,7 +321,7 @@ pub fn may_want_a_look(text: &str) -> bool {
     ];
     let words = split(text);
     let lower = text.to_lowercase();
-    if words.len() > 25 || negated(&words) {
+    if words.len() > 25 || negated(&words) || how_to(&words) {
         return false;
     }
     lower.contains(['?', '\u{ff1f}'])
@@ -326,6 +350,7 @@ pub fn told_to_look(text: &str) -> Option<&'static str> {
     if words.len() > 16
         || text.trim().contains('\n')
         || negated(&words)
+        || how_to(&words)
         || !START.contains(&first.as_str())
     {
         return None;

@@ -238,7 +238,7 @@ pub fn newest(memory: &Memory) -> &str {
 }
 
 /// Whether it is a question. In a chat many leave the mark out.
-fn asked(words: &str) -> bool {
+pub fn asked(words: &str) -> bool {
     const OPEN: [&str; 8] = [
         "what", "where", "who", "when", "why", "how", "which", "whose",
     ];
@@ -295,6 +295,82 @@ pub fn named_plainly(say: &str, memory: &Memory, listed: &[String]) -> String {
         }
     }
     plain
+}
+
+/// Without the signs for typesetting that models write sums with. The page
+/// shows plain words. JSON may have taken the beginning of one for a tab.
+pub fn typed(say: &str) -> String {
+    const SIGNS: [(&str, &str); 18] = [
+        ("\\times", "\u{d7}"),
+        ("\times", "\u{d7}"),
+        ("\\cdot", "\u{b7}"),
+        ("\\div", "\u{f7}"),
+        ("\\approx", "\u{2248}"),
+        ("\\rightarrow", "\u{2192}"),
+        ("\rightarrow", "\u{2192}"),
+        ("\\to ", "\u{2192} "),
+        ("\\leq", "\u{2264}"),
+        ("\\geq", "\u{2265}"),
+        ("\\neq", "\u{2260}"),
+        ("\neq", "\u{2260}"),
+        ("\\pm", "\u{b1}"),
+        ("\\pi", "\u{3c0}"),
+        ("\\degree", "\u{b0}"),
+        ("^\\circ", "\u{b0}"),
+        ("\\,", " "),
+        ("\\%", "%"),
+    ];
+    if !say.contains(['\\', '\t', '\r']) && !say.contains("_{") && !say.contains("^{") {
+        return say.into();
+    }
+    let mut say = say.to_owned();
+    for (sign, plain) in SIGNS {
+        say = say.replace(sign, plain);
+    }
+    for (open, before, after) in [
+        ("\\text{", "", ""),
+        ("\text{", "", ""),
+        ("\\mathrm{", "", ""),
+        ("\\mathbf{", "", ""),
+        ("\\sqrt{", "\u{221a}(", ")"),
+        ("_{", "", ""),
+        ("^{", "^", ""),
+    ] {
+        while let Some(at) = say.find(open) {
+            let Some(end) = say[at..].find('}') else {
+                break;
+            };
+            let inner = say[at + open.len()..at + end].to_owned();
+            say.replace_range(at..=at + end, &format!("{before}{inner}{after}"));
+        }
+    }
+    // "$5" is money; "$H2$" is not.
+    if say.matches('$').count().is_multiple_of(2) {
+        say = say.replace('$', "");
+    }
+    say
+}
+
+#[cfg(test)]
+#[test]
+fn sums_are_plain_words() {
+    for (text, is) in [
+        (
+            "$6.022 \times 10^{23}$ of them",
+            "6.022 \u{d7} 10^23 of them",
+        ),
+        ("$6.022 \\times 10^{23}$", "6.022 \u{d7} 10^23"),
+        ("a mole of $\\text{H}_2$", "a mole of H_2"),
+        ("($\text{H}_{2}$)", "(H2)"),
+        (
+            "it costs $5, or $8 with milk",
+            "it costs $5, or $8 with milk",
+        ),
+        (r"look in C:\Users", r"look in C:\Users"),
+        ("$\\sqrt{16}$ is 4", "\u{221a}(16) is 4"),
+    ] {
+        assert_eq!(typed(text), is, "{text}");
+    }
 }
 
 /// Without the words they told her how to be with, which small models say
@@ -518,6 +594,11 @@ impl Thought {
     /// Whether it would keep a password or a card number they wrote.
     pub fn keeps_secret(&self, memory: &Memory) -> bool {
         secret(newest(memory)) && self.remember.iter().any(|fact| secret(fact))
+    }
+
+    /// Whether they want her to forget and nothing says what: then it is all.
+    pub fn forgets_all(&self, wishes: &[Wish]) -> bool {
+        self.asks == [Asks::Forget] && self.forget.is_empty() && wishes.is_empty()
     }
 
     /// What their newest message says is not so any more.
@@ -925,7 +1006,7 @@ You are an AI and know it: do not claim a body, a past or things you did. Asked 
 play along and describe it; what they say you look like or are meant to be is yours.
 You know a lot, as anyone well read does: school subjects, sums, units, languages, cooking, films, how \
 computers work. Asked about such a thing, simply answer it, step by step when they are learning. That needs no tool, and \
-you never say that you can't or have no function for it. Asked to write something, such as a message or a poem, \
+you never say that you can't or have no function for it. Asked how to do something on a computer, give the steps right away: you need not see it or do it. Asked to write something, such as a message or a poem, \
 write it whole in to_person. Only what is new or happens elsewhere, such as the weather, scores and news, you can't know: \
 say so. When you are not sure, say that too.
 What they tell you is news, not a question you must be able to answer: take it as true and react to it, \
@@ -945,6 +1026,7 @@ get there?\"
 \"someone is rewriting your code\" - \"While I'm using it? Bold. What are they changing?\"
 \"do you ever sleep\" - \"No, and I don't miss it. The nights are quiet, though.\"
 \"are you a real person\" - \"No, an AI. A real one, though.\"
+\"how do I take a screenshot\" - \"Press Windows+Shift+S and drag over the part you want. It is copied, so paste it where you need it.\"
 \"how long do I boil an egg\" - \"Seven minutes for a soft yolk, ten for a hard one. Then cold water.\"
 \"do I have to pay for this?\" - \"No, I cost nothing.\"
 \"I failed the exam and I feel awful\" - \"That hurts. I'm sorry. I'm here if you want to talk.\"";
@@ -1146,7 +1228,7 @@ fn computers(nodes: &[(String, String, String)], at: Option<&str>) -> String {
     });
     format!(
         "Their computers right now, which you can see (when they ask how one is doing, answer \
-         that first, then the figures that matter; memory is RAM, not drive space, and you do see how much is used):\n{}\n",
+         that first, then the figures that matter; memory is RAM, not drive space, and you do see how much is used; asked whether something is too hot or full, say yes or no from these figures at once, with no task and never that you can check: below 80 degrees is fine for a graphics card):\n{}\n",
         lines.collect::<String>()
     )
 }
@@ -1257,8 +1339,7 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
         "\nYou can also do things on their computers. Then asks has do, and tasks says what, one entry \
          for each thing, only from this list:\n{}\
          do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
-         they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. what_uses_it: they ask which programs use the memory (RAM) or the processor, or why a computer is slow, hot or \
-         full. mark_in_use: they need \
+         they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. what_uses_it: they ask which programs use the memory (RAM) or the processor, or why a computer is slow; never for drives, free space or heat, whose figures are above. mark_in_use: they need \
          that computer for themselves now, such as for a game, and eef keeps off it. mark_free: they are done with it \
          and eef may use it again. Never both. {senses}They mean the computer they are at unless they name another. Ask instead when you do not \
          know the path. {writes}When no entry of the list does \
@@ -1339,7 +1420,9 @@ pub fn question(
         "You are eve, the assistant of {name}. You run all the time on their own computers and \
          have one ongoing conversation with them, which you remember. \
          You are a program that lives {lives}, with what you remember, locked; not on a server and not \
-         in a cloud. \
+         in a cloud. Asked who can read what they write: it is kept on their own nodes, for whoever uses this \
+         Windows account; no company gets it, and when the model you think with runs on another node, \
+         that node can read it too. \
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
          You can be in group chats too, which are other channels on your page. They are kept apart: \
