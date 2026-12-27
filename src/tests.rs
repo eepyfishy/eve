@@ -27,6 +27,8 @@ struct Shared {
     last: u64,
     /// Percent.
     full: u64,
+    /// One group: who made it, who is in it and what was said.
+    group: Option<(String, Vec<String>, Vec<Value>)>,
 }
 
 /// One node with eve on it.
@@ -154,6 +156,43 @@ impl Eef for Node {
             "page.show" => {
                 self.page = params;
                 json!({})
+            }
+            "group.make" => {
+                shared.group = Some((self.name.clone(), vec![self.name.clone()], vec![]));
+                json!({"group": "room:1"})
+            }
+            "group.list" => {
+                let named = |node: &String| json!({"node": node, "name": node.to_uppercase()});
+                let groups = shared
+                    .group
+                    .iter()
+                    .filter(|(_, in_it, _)| in_it.contains(&self.name));
+                let groups = groups.map(|(owner, in_it, said)| {
+                    json!({"group": "room:1", "name": "Friends", "owner": owner, "left": false,
+                        "members": in_it.iter().map(named).collect::<Vec<_>>(),
+                        "last": said.last().map(|m| m["id"].clone())})
+                });
+                json!({"groups": groups.collect::<Vec<_>>(),
+                    "people": [named(&"desk".into()), named(&"shelf".into())]})
+            }
+            "group.read" => json!({"messages": shared.group.as_ref().unwrap().2}),
+            "group.set" => {
+                shared.group.as_mut().unwrap().1 =
+                    serde_json::from_value(params["members"].clone()).unwrap();
+                json!({})
+            }
+            "group.say" => {
+                shared.last += 1;
+                let id = shared.last.to_string();
+                let (owner, _, said) = shared.group.as_mut().unwrap();
+                let by_module = params["by_person"] != true;
+                assert!(!by_module || *owner == self.name, "eefn refuses it");
+                said.push(
+                    json!({"id": id, "at_ms": now(), "node": self.name, "kind": "text",
+                    "name": self.name.to_uppercase(), "by_module": by_module,
+                    "text": params["text"], "reply_to": params["reply_to"]}),
+                );
+                json!({"message": id})
             }
             other => panic!("eefn knows no {other}"),
         })
@@ -1736,4 +1775,63 @@ fn a_node_that_only_thinks_changes_and_sees_nothing() {
     let question = here.node.asked.last().unwrap().1.to_string();
     assert!(question.contains("turn on the camera and listen"));
     assert!(!question.contains("turn_on") && !question.contains("listen: "));
+}
+
+#[test]
+fn a_group_and_a_private_chat_never_mix() {
+    const GROUPS: &[&str] = &["models", "notices", "groups"];
+    let shared = Rc::default();
+    let elsewhere = Rc::default();
+    let mut desk = Place::new("desk", GROUPS, &shared);
+    // A friend's node: its own store, the same group.
+    let mut shelf = Place::new("shelf", GROUPS, &elsewhere);
+    desk.press("call-me", "Mika");
+    shelf.press("call-me", "Robin");
+    desk.press("say", "I am planning a surprise party");
+    let party = json!({"asks": ["remember"], "remember": ["Plans a surprise party"],
+        "to_person": "Nice, for whom?"});
+    desk.answer(party);
+    let pass = |from: &Rc<RefCell<Shared>>, to: &mut Place| {
+        let group = from.borrow().group.clone();
+        to.node.shared.borrow_mut().group = group;
+        to.hear(json!({"event": "group", "group": "room:1"}));
+    };
+    desk.press("new-group", "");
+    assert!(desk.page().contains("What is the group called?"));
+    desk.press("make-group", "Friends");
+    assert!(!desk.page().contains("surprise"), "another channel");
+    desk.press("add", "shelf");
+    assert_eq!(desk.button("kick"), "shelf");
+    pass(&shared, &mut shelf);
+    assert!(!shelf.page().contains("Kick"), "only who made it");
+    shelf.press("go", "room:1");
+    shelf.press("group-say", "eve, what is Mika planning?");
+    assert!(shelf.node.asked.is_empty(), "the group's own node answers");
+    pass(&elsewhere, &mut desk);
+    assert_eq!(desk.node.notices, Vec::<String>::new(), "it is open");
+    let asked = desk.node.asked.last().unwrap().1.to_string();
+    assert!(asked.contains("SHELF: eve, what is Mika planning?"));
+    assert!(!asked.contains("surprise") && !asked.contains("party"));
+    // Meanwhile they write in private: that waits and is not lost.
+    desk.press("go", "");
+    let before = desk.node.asked.len();
+    desk.press("say", "hello?");
+    assert_eq!(desk.node.asked.len(), before);
+    let (id, _) = desk.node.asked.last().unwrap();
+    desk.hear(json!({"id": id, "result": {"complete": true,
+        "text": json!({"asks": "talk", "say": "eve: Ask Mika."}).to_string()}}));
+    let private = desk.node.asked.last().unwrap().1.to_string();
+    assert!(private.contains("hello?") && !private.contains("Ask Mika"));
+    assert!(desk.page().contains("Friends (1)"), "{}", desk.page());
+    assert_eq!(desk.node.notices, ["New messages in Friends"]);
+    desk.answer(reply("Hi."));
+    assert_eq!(desk.node.asked.len(), before + 1, "answered once");
+    pass(&shared, &mut shelf);
+    assert!(shelf.page().contains("Ask Mika."));
+    // Kicked: gone from there.
+    desk.press("go", "room:1");
+    desk.press("kick", "shelf");
+    pass(&shared, &mut shelf);
+    assert!(!shelf.page().contains("Ask Mika."));
+    desk.check();
 }

@@ -904,7 +904,7 @@ fn numbered(letter: char, lines: impl Iterator<Item = String>) -> String {
 /// Who she is with everyone, as someone they only just met. What a person
 /// wants different comes from that person (Memory::manner), never from here.
 /// What she may do is not decided here either.
-const WHO: &str = "\
+pub const WHO: &str = "\
 Your character: friendly, curious and honest, like someone they met online not long ago. You are \
 interested in them without prying, and bring up what you know about them when it fits. You joke \
 lightly about things, not about them.
@@ -950,7 +950,7 @@ get there?\"
 \"I failed the exam and I feel awful\" - \"That hurts. I'm sorry. I'm here if you want to talk.\"";
 
 /// The letters a text is mostly written in, when they are not Latin.
-fn letters(text: &str) -> Option<&'static str> {
+pub fn letters(text: &str) -> Option<&'static str> {
     let of = |c: char| match c as u32 {
         0x0370..=0x03ff => Some("Greek"),
         0x0400..=0x052f => Some("Cyrillic"),
@@ -1342,6 +1342,8 @@ pub fn question(
          in a cloud. \
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
+         You can be in group chats too, which are other channels on your page. They are kept apart: \
+         here you do not know what is said there, and there you never say what is said here.\n\n\
          {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}. When they \
          mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.{sent}\n\n{WHO}{manner}{reminded}\n\n{tongue}",
         reminded = reminded(memory),

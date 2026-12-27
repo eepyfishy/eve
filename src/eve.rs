@@ -3,6 +3,7 @@
 //! remembered something, a model answered.
 use crate::clock::{self, MINUTE, Zone};
 use crate::eef::{Eef, answer};
+use crate::group::Groups;
 use crate::memory::{By, Kept, LOOKED, Memory, Reminded, Wish};
 use crate::settings::{
     self, Change, Named, asks_state, called, looks_again, may_want_a_look, meant, names_node,
@@ -67,6 +68,7 @@ pub struct Eve {
     pub full: u64,
     /// The entry that was heard and not written. Anyone may have said it.
     heard: Option<String>,
+    pub groups: Groups,
     pub zone: Box<dyn Zone>,
     clock: fn() -> i64,
 }
@@ -97,6 +99,7 @@ impl Eve {
             shown: Value::Null,
             full: 0,
             heard: None,
+            groups: Groups::new(folder.join("groups.json")),
             zone,
             clock,
         }
@@ -121,6 +124,7 @@ impl Eve {
                 .extend(memory.thread.iter().map(|said| said.key.clone()));
             self.think(eef, &memory)?;
         }
+        self.in_groups(eef)?;
         self.room(eef)?;
         self.show(eef)
     }
@@ -158,15 +162,51 @@ impl Eve {
             Some("store") => self.news(eef, line)?,
             Some("status") => self.status(eef, line)?,
             Some("job") => self.job(eef, line)?,
+            Some("group") => {}
             Some(_) => return Ok(()),
-            None => self.thought(eef, line)?,
+            None => match self.groups.thought(eef, line) {
+                Ok(false) => self.thought(eef, line)?,
+                done => {
+                    if let Err(why) = done {
+                        self.miss(eef, "group", &why);
+                    }
+                    // Someone may have written in private meanwhile.
+                    for person in self.people(eef)? {
+                        let memory = Memory::load(eef, &person)?;
+                        self.think(eef, &memory)?;
+                    }
+                }
+            },
+        }
+        if line["event"] != "status" {
+            self.in_groups(eef)?;
         }
         self.room(eef)?;
         self.show(eef)
     }
 
+    /// What is new in the groups. The private chat goes first.
+    fn in_groups(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        self.about(eef)?;
+        self.groups.load(eef, self.uses.contains("groups"));
+        if self.thinking.is_none() && self.uses.contains("models") {
+            let now = (self.clock)();
+            let words = clock::words(&*self.zone, now);
+            self.groups.think(eef, &self.node, now, &words);
+        }
+        if let Some(person) = self.person.clone()
+            && let Some(say) = self.groups.notice(&self.node)
+        {
+            self.tell(eef, &person, &say)?;
+        }
+        Ok(())
+    }
+
     fn done(&mut self, eef: &mut dyn Eef, name: &str, value: &str) -> Result<(), String> {
         let value = value.trim();
+        if self.groups.done(eef, name, value) {
+            return Ok(());
+        }
         match (name, self.person.clone()) {
             ("i-am", _) => {
                 if self.people(eef)?.iter().any(|person| person == value) {
@@ -758,7 +798,11 @@ impl Eve {
         };
         let asked = memory.help.as_ref() == Some(&last.key);
         let mine = last.is.node == self.node;
-        if self.thinking.is_some() || (self.clock)() - last.at_ms > FRESH || !(mine || asked) {
+        if self.thinking.is_some()
+            || self.groups.is_thinking()
+            || (self.clock)() - last.at_ms > FRESH
+            || !(mine || asked)
+        {
             return Ok(());
         }
         self.about(eef)?;

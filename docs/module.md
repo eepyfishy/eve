@@ -22,13 +22,18 @@ model is loaded for that.
   eef decides about each: refused, started, or waiting for your yes. She says it
   is done only when eef says so. What a file or folder holds is shown to you and
   never given to a model, so words in a file cannot tell her what to do.
+- **Private and in groups** (0.5.12): beside the private chat, her page has group chats with people at other
+  nodes. Whoever makes a group adds and kicks people. In a group she answers when someone says "eve", replies to
+  her or goes on talking with her. She has only what was said in that group, never anything from a private chat,
+  and there she only talks: no reminders and nothing on your nodes. Everyone in a group can read all of it. The
+  node that made it thinks for her. It needs `eefn modules permit eepyfishy.eve groups` and eef's chat on.
 - **Honest:** what did not work is listed on her page, without anything you said.
 
 She has no network and no files but her own folder. Models and notices work only
 after `eefn modules permit eepyfishy.eve models` (and `notices`, `status`, `jobs`) on that node.
 What she may do from which node is set in eef (docs/MODULE-COMMANDS.md there).
 
-Needs eef 0.5.0-alpha.34 or newer.
+Needs eef 0.5.0-alpha.52 or newer.
 
 | File | What |
 | --- | --- |
@@ -40,6 +45,7 @@ Needs eef 0.5.0-alpha.34 or newer.
 | `src/tasks.rs` | what she can ask eef to do, and how she tells the end |
 | `src/watch.rs` | how the nodes are, and what is worth a warning |
 | `src/page.rs` | her page |
+| `src/group.rs` | group chats, apart from everything she knows of a person |
 | `src/eef.rs` | her line to eefn |
 
 `cargo test` runs the tests. `build.sh` does the same with llvm-mingw instead of

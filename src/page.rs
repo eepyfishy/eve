@@ -72,6 +72,9 @@ pub fn person(
     nodes: &[(String, String, String)],
     quiet: &BTreeSet<String>,
 ) -> Value {
+    if let Some(blocks) = eve.groups.page(&eve.node, eve.uses.contains("models")) {
+        return view(String::new(), blocks);
+    }
     let mut left = THREAD;
     let mut entries = memory
         .thread
@@ -95,7 +98,11 @@ pub fn person(
     if thinking {
         entries.push(json!({"id": "thinking", "text": "eve is thinking"}));
     }
-    let mut blocks = vec![];
+    let mut blocks = if eve.uses.contains("groups") {
+        eve.groups.channels(&eve.node)
+    } else {
+        vec![]
+    };
     if eve.full >= SOON {
         let text = if eve.full >= 100 {
             "My memory of you is full. I can't keep anything new, so I can't answer you either. \
@@ -169,6 +176,10 @@ pub fn person(
         (
             "settings",
             "I can't change eef's permissions here when you ask me to. To let me, run this here:",
+        ),
+        (
+            "groups",
+            "I can't be in group chats with you and others here yet. To let me, run this here:",
         ),
     ] {
         if !eve.uses.contains(what) {
