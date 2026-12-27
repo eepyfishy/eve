@@ -355,6 +355,26 @@ fn a_changed_mind_leaves_one_reminder_and_a_password_is_not_kept() {
     assert!(!kinds("said").concat().contains("Hunter22"));
     assert!(here.page().contains("I don't keep passwords"));
     assert!(here.eve.thinking.is_none(), "it is answered");
+
+    // Asking changes nothing, and what is to go is named.
+    here.press("say", "i work as a driver");
+    let mut thought = reply("Noted.");
+    thought["asks"] = json!(["remember"]);
+    thought["remember"] = json!(["Works as a driver"]);
+    here.answer(thought);
+    here.press("say", "where do i work");
+    let mut thought = reply("As a driver.");
+    thought["no_longer"] = json!(["F1"]);
+    here.answer(thought);
+    assert!(!kinds("fact")[0].contains("over_ms"));
+    here.press("say", "forget my job");
+    let mut thought = reply("I have forgotten F1.");
+    thought["asks"] = json!(["forget"]);
+    thought["forget"] = json!(["F1"]);
+    here.answer(thought);
+    let said = kinds("said").pop().unwrap();
+    assert!(said.contains("Shall I forget this?") && said.contains("Works as a driver"));
+    assert_eq!(kinds("fact").len(), 1);
 }
 
 #[test]

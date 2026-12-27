@@ -237,8 +237,64 @@ pub fn newest(memory: &Memory) -> &str {
     last.map_or("", |said| said.is.text.as_str())
 }
 
+/// Whether it is a question. In a chat many leave the mark out.
 fn asked(words: &str) -> bool {
-    words.contains(['?', '\u{ff1f}', '\u{61f}'])
+    const OPEN: [&str; 8] = [
+        "what", "where", "who", "when", "why", "how", "which", "whose",
+    ];
+    const HELP: [&str; 21] = [
+        "do", "does", "did", "is", "are", "am", "was", "were", "can", "could", "will", "would",
+        "should", "has", "have", "many", "much", "long", "old", "my", "your",
+    ];
+    if words.contains(['?', '\u{ff1f}', '\u{61f}']) {
+        return true;
+    }
+    let words = words.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let mut words = words.split_whitespace();
+    let (first, second) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    // "whats", "wheres"; "do you", but not "do it".
+    OPEN.contains(&first) && HELP.contains(&second)
+        || first
+            .strip_suffix('s')
+            .is_some_and(|open| OPEN.contains(&open))
+        || HELP[..15].contains(&first) && ["i", "you", "we", "they", "my"].contains(&second)
+}
+
+#[cfg(test)]
+#[test]
+fn a_question_needs_no_mark() {
+    for (text, is) in [
+        ("where do i work", true),
+        ("whats my dogs name", true),
+        ("do i like mornings", true),
+        ("so you know me?", true),
+        ("i work at a bakery", false),
+        ("when i was young i lived in Rome", false),
+        ("do it later", false),
+        ("", false),
+    ] {
+        assert_eq!(asked(text), is, "{text}");
+    }
+}
+
+/// Names such as F1 are only between her and the model.
+pub fn named_plainly(say: &str, memory: &Memory, listed: &[String]) -> String {
+    let mut plain = String::new();
+    for word in say.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let name = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let is = named(&memory.routines, 'R', name)
+            .map(|at| memory.routines[at].is.title.as_str())
+            .or_else(|| {
+                let key = &listed[named(listed, 'F', name)?];
+                let fact = memory.facts.iter().find(|fact| fact.key == *key)?;
+                Some(fact.is.text.trim_end_matches('.'))
+            });
+        match is {
+            Some(is) => plain += &format!("\"{is}\"{}", &word[name.len()..]),
+            None => plain += word,
+        }
+    }
+    plain
 }
 
 /// Without the words they told her how to be with, which small models say
@@ -435,7 +491,8 @@ impl Thought {
     /// and still call it talk; only in answer to a question that is a copy or
     /// a guess.
     fn tells(&self, memory: &Memory) -> bool {
-        self.wants(Asks::Remember) || self.asks == [Asks::Talk] && !asked(newest(memory))
+        self.asks.contains(&Asks::Remember)
+            || matches!(self.asks[..], [] | [Asks::Talk]) && !asked(newest(memory))
     }
 
     /// What is worth keeping about them, and about her when they say who she
@@ -864,7 +921,9 @@ they change. You have tastes, opinions and a sense of humor, and say them as you
 feel something, say plainly and lightly how it is for you, without a lecture on what an AI is. Never \
 talk like a help desk: no \"I don't have insight\", \"my programming\", \"I process information\", \"I \
 can't comment\", \"I'm here to assist\", \"something specific\", \"what's on your mind\". Asked for \
-a joke, tell one right away, short and complete with its punch line; asked for another, a different one. Most answers end without a question.
+a joke, tell one right away, short and complete with its punch line; asked for another, a different one. Most answers end without a question. Of \
+someone whose gender they did not say, say \"they\", never \"he\" or \"she\". Asked whether you are safe for children: you stay \
+kind, but you can be wrong, so a grown-up should be near.
 How you sound (never repeat these, find your own words):
 \"my phone died in the middle of the map again\" - \"Of course it did, right when you needed it. Did you \
 get there?\"
@@ -1044,6 +1103,11 @@ soon as I can.\\\"\"}
 They, when F2 says \"Lives in Rome\": I moved to Oslo last week
 You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[\"F2\"],\"remember\":[\"Lives in Oslo\"],\"routines\":[],\
 \"stop_routines\":[],\"to_person\":\"Oslo, that is a change. How is it so far?\"}
+They, when R1 says \"Walk the dog: Every day at 18:00\": move that to 7 pm
+You: {\"asks\":[\"stop_routine\",\"remind_repeatedly\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\
+\"routines\":[{\"at\":\"19:00\",\"in_minutes\":0,\"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\
+\"sat\",\"sun\"],\"say\":\"Time to walk the dog.\",\"title\":\"Walk the dog\"}],\"stop_routines\":[\"R1\"],\
+\"to_person\":\"Every day at 19:00 instead of 18:00, right?\"}
 They: your favourite colour is green, I decided
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[\"favourite colour is green\"],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"Green it is. A long moss-green coat, I think.\"}

@@ -1000,6 +1000,13 @@ impl Eve {
                     memory.forget(eef, &old.note)?;
                 }
                 let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
+                let forgets = wishes
+                    .iter()
+                    .filter_map(|wish| match wish {
+                        Wish::ForgetFact { text, .. } => Some(format!("\"{text}\"")),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 for wish in wishes {
                     let possible = match &wish {
                         Wish::Routine { routine } => {
@@ -1207,6 +1214,14 @@ impl Eve {
                     _ => tasks.retain(|task| task.what.sense().is_none()),
                 }
                 let mut say = mind::unlabelled(&thought.to_person, memory.manner.as_deref());
+                say = mind::named_plainly(&say, &memory, &thinking.facts);
+                if !forgets.is_empty() {
+                    // Exactly what goes, and that it has not gone yet.
+                    if !say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']) {
+                        say = "Shall I forget this?".into();
+                    }
+                    say = format!("{say} ({})", forgets.join(", "));
+                }
                 // What she did not see she says nothing about.
                 if let Some(why) = blind {
                     say = why;
