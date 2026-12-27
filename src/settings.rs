@@ -52,7 +52,7 @@ const PERMISSIONS: &[Permission] = &[
     ),
     one(
         "applications",
-        "opening apps",
+        "seeing and opening apps",
         &["apps", "app", "applications"],
     ),
     one(

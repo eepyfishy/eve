@@ -557,8 +557,21 @@ impl Thought {
             !self.excuse(chosen, memory)
                 && (!chosen.what.on_files() || spoken(&chosen.path, memory))
         });
+        // The node they name counts, not the number a small model gives it.
+        // Nothing named: how a computer does is about the one they are at.
+        let names = can
+            .iter()
+            .filter(|can| crate::settings::names_node(newest(memory), &can.name));
+        let names = names.collect::<Vec<_>>();
+        let at = last_node(memory);
+        let theirs = can.iter().find(|can| Some(can.node.as_str()) == at);
+        let one = self.tasks.len() == 1;
         let tasks = tasks.filter_map(|chosen| {
-            let on = &can[named(can, 'N', &chosen.node)?];
+            let on = match names[..] {
+                [on] if one => on,
+                [] if chosen.what == Do::WhatUsesIt && theirs.is_some() => theirs?,
+                _ => &can[named(can, 'N', &chosen.node)?],
+            };
             Some(Task {
                 what: chosen.what,
                 node: on.node.clone(),
@@ -1116,16 +1129,24 @@ You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"rem
 \"to_person\":\"Noted, no early plans from me.\"}";
 
 /// How their computers are, for when they ask about it.
-fn computers(nodes: &[(String, String, String)]) -> String {
+fn computers(nodes: &[(String, String, String)], at: Option<&str>) -> String {
     if nodes.is_empty() {
         return String::new();
     }
     // As many as a small model can still read.
-    let lines = nodes.iter().take(20);
-    let lines = lines.map(|(_, name, how)| format!("- {name}: {how}\n"));
+    let mut lines = nodes.iter().collect::<Vec<_>>();
+    lines.sort_by_key(|(id, ..)| Some(id.as_str()) != at);
+    let lines = lines.into_iter().take(20).map(|(id, name, how)| {
+        let here = if Some(id.as_str()) == at {
+            " (they write from this one: \"my pc\", \"this pc\")"
+        } else {
+            ""
+        };
+        format!("- {name}{here}: {how}\n")
+    });
     format!(
         "Their computers right now, which you can see (when they ask how one is doing, answer \
-         that first, then the figures that matter; memory is not drive space):\n{}\n",
+         that first, then the figures that matter; memory is RAM, not drive space, and you do see how much is used):\n{}\n",
         lines.collect::<String>()
     )
 }
@@ -1214,6 +1235,19 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
             "(what the list of their computers says)",
         ));
     }
+    let usage = match can
+        .iter()
+        .position(|can| can.tasks.contains(&Do::WhatUsesIt))
+    {
+        Some(at) => format!(
+            "They: why is my computer so slow\n\
+             You: {{\"asks\":[\"do\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+             \"tasks\":[{{\"do\":\"what_uses_it\",\"node\":\"N{}\",\"path\":\"\",\"text\":\"\"}}],\
+             \"to_person\":\"I'll see what keeps it busy.\"}}\n",
+            at + 1
+        ),
+        None => String::new(),
+    };
     let writes = if can.iter().any(|can| can.tasks.contains(&Do::WriteFile)) {
         "write_file replaces the whole file. "
     } else {
@@ -1223,7 +1257,8 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
         "\nYou can also do things on their computers. Then asks has do, and tasks says what, one entry \
          for each thing, only from this list:\n{}\
          do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
-         they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. mark_in_use: they need \
+         they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. what_uses_it: they ask which programs use the memory (RAM) or the processor, or why a computer is slow, hot or \
+         full. mark_in_use: they need \
          that computer for themselves now, such as for a game, and eef keeps off it. mark_free: they are done with it \
          and eef may use it again. Never both. {senses}They mean the computer they are at unless they name another. Ask instead when you do not \
          know the path. {writes}When no entry of the list does \
@@ -1234,6 +1269,7 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
          You: {{\"asks\":[\"do\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
          \"tasks\":[{{\"do\":\"show_notice\",\"node\":\"N1\",\"path\":\"\",\"text\":\"Dinner is ready\"}}],\
          \"to_person\":\"I asked for it.\"}}\n\
+{usage}\
          They: restart the first computer\n\
          You: {{\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
          \"tasks\":[],\"to_person\":\"I can't restart computers yet.\"}}\n{folders}{looks}",
@@ -1252,6 +1288,33 @@ fn reminded(memory: &Memory) -> String {
          there is nothing to stop. If they put it off, such as \"later\", \"not now\" or \"in an hour\", asks is \
          [\"remind_once\"] and routines has it once more, with title {title} and say {say}: at the \
          time they name, or else in_minutes is 10. If they know or did it, asks is [\"talk\"]."
+    )
+}
+
+fn last_node(memory: &Memory) -> Option<&str> {
+    let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
+    last.map(|said| said.is.node.as_str())
+}
+
+/// Which node they wrote from, for when it matters or they ask.
+fn sent_from(memory: &Memory, nodes: &[(String, String, String)]) -> String {
+    let theirs = memory.thread.iter().rev();
+    let mut theirs = theirs
+        .filter(|said| said.is.by == By::Person)
+        .filter_map(|said| {
+            let node = nodes.iter().find(|(id, _, _)| *id == said.is.node)?;
+            Some(node.1.as_str())
+        });
+    let Some(now) = theirs.next() else {
+        return String::new();
+    };
+    let before = match theirs.next() {
+        Some(before) if before != now => format!("; the message before it came from {before}"),
+        _ => String::new(),
+    };
+    format!(
+        " Their newest message was sent from {now}{before}. So they are at {now} now: that is \"here\" and \
+         \"this pc\". Speak of it only when it matters."
     )
 }
 
@@ -1280,9 +1343,10 @@ pub fn question(
          You can talk, remember things about them, and keep routines: telling them something at a \
          time. {limits} Never say that you did.\n\n\
          {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}. When they \
-         mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.\n\n{WHO}{manner}{reminded}\n\n{tongue}",
+         mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.{sent}\n\n{WHO}{manner}{reminded}\n\n{tongue}",
         reminded = reminded(memory),
         tongue = tongue(memory),
+        sent = sent_from(memory, nodes),
         manner = manner(memory),
         limits = if can.is_empty() {
             "You cannot do anything else yet: not search the web, open programs, read files or \
@@ -1291,7 +1355,7 @@ pub fn question(
             "Besides the tasks below you cannot do anything yet, such as search the web."
         },
         doing = doing(can, here),
-        nodes = computers(nodes),
+        nodes = computers(nodes, last_node(memory)),
         name = memory.name,
         facts = if memory
             .facts

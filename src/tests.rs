@@ -460,6 +460,34 @@ fn something_once_is_over_after_it() {
 }
 
 #[test]
+fn she_knows_which_node_a_message_came_from() {
+    let shared = Rc::default();
+    let (mut desk, mut lap) = (
+        Place::new("desk", &["models", "notices", "status"], &shared),
+        Place::new("lap", &["notices"], &shared),
+    );
+    lap.press("call-me", "Mika");
+    desk.hear(json!({"event": "status", "turn": false, "nodes": [
+        {"node": "desk", "name": "Big one", "connected": true},
+        {"node": "lap", "name": "Laptop", "connected": true}]}));
+    let told = |desk: &Place, words: &str| {
+        let system = &desk.node.asked.last().unwrap().1["messages"][0]["content"];
+        assert!(system.as_str().unwrap().contains(words), "{system}");
+    };
+    lap.press("say", "hello");
+    desk.news();
+    told(&desk, "newest message was sent from Laptop. So");
+    desk.answer(reply("Hi Mika"));
+    let mika = desk.button("i-am");
+    desk.press("i-am", &mika);
+    desk.press("say", "now at the desk");
+    told(
+        &desk,
+        "sent from Big one; the message before it came from Laptop",
+    );
+}
+
+#[test]
 fn a_node_without_a_model_lets_another_answer() {
     let shared = Rc::default();
     let (mut desk, mut lap) = (
@@ -1575,11 +1603,11 @@ fn what_they_asked_for_may_need_a_change() {
     );
 
     here.press("say", "open notepad");
-    let mut both = task("turn_on", "N1", "", "opening apps");
+    let mut both = task("turn_on", "N1", "", "seeing and opening apps");
     let open = json!({"do": "open_app", "node": "N1", "path": "notepad", "text": ""});
     both["tasks"].as_array_mut().unwrap().push(open);
     here.answer(both);
-    assert!(!here.page().contains("Turn on opening apps?"));
+    assert!(!here.page().contains("Turn on seeing and opening apps?"));
     assert_eq!(
         last(&here)["what"]["permission"],
         json!({"feature": "applications", "on": true})

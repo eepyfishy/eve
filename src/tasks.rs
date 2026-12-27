@@ -18,6 +18,7 @@ pub enum Do {
     ReadFile,
     WriteFile,
     OpenApp,
+    WhatUsesIt,
     MarkInUse,
     MarkFree,
     LookAtScreen,
@@ -30,12 +31,13 @@ pub enum Do {
 }
 
 /// What is a job, or something to see or hear.
-pub const ALL: [Do; 10] = [
+pub const ALL: [Do; 11] = [
     Do::ShowNotice,
     Do::ListFolder,
     Do::ReadFile,
     Do::WriteFile,
     Do::OpenApp,
+    Do::WhatUsesIt,
     Do::MarkInUse,
     Do::MarkFree,
     Do::LookAtScreen,
@@ -59,6 +61,7 @@ impl Do {
             Do::ReadFile => "read_file",
             Do::WriteFile => "write_file",
             Do::OpenApp => "open_app",
+            Do::WhatUsesIt => "what_uses_it",
             Do::MarkInUse => "mark_in_use",
             Do::MarkFree => "mark_free",
             Do::LookAtScreen => "look_at_screen",
@@ -76,7 +79,7 @@ impl Do {
             Do::ShowNotice => "notify.show",
             Do::ListFolder | Do::ReadFile => "filesystem.read",
             Do::WriteFile => "filesystem.write",
-            Do::OpenApp => "application.control",
+            Do::OpenApp | Do::WhatUsesIt => "application.control",
             Do::MarkInUse | Do::MarkFree => "node.busy",
             Do::LookAtScreen => "screen.capture",
             Do::LookThroughCamera => "camera.capture",
@@ -92,7 +95,7 @@ impl Do {
     pub fn needs(self) -> Option<&'static str> {
         match self {
             Do::ListFolder | Do::ReadFile => Some("filesystem_read"),
-            Do::OpenApp => Some("applications"),
+            Do::OpenApp | Do::WhatUsesIt => Some("applications"),
             Do::LookAtScreen => Some("screen_capture"),
             Do::LookThroughCamera | Do::UseCamera => Some("camera"),
             Do::Listen | Do::UseMicrophone => Some("microphone"),
@@ -283,6 +286,7 @@ impl Task {
             Do::ReadFile => "Read a file",
             Do::WriteFile => "Write or replace a file",
             Do::OpenApp => "Open an app",
+            Do::WhatUsesIt => "See what uses memory and processor",
             Do::MarkInUse => "Keep eef's work away",
             Do::MarkFree => "Let eef's work back in",
             Do::LookAtScreen => "Look at the screen",
@@ -329,6 +333,7 @@ impl Task {
                 "launch",
                 json!({"application": self.path}),
             ),
+            Do::WhatUsesIt => ("application.control", "list", json!({"top": 5})),
             Do::MarkInUse => (
                 "node.busy",
                 "set",
@@ -384,11 +389,70 @@ impl Task {
             }
             Do::WriteFile => (format!("I wrote {path} on {on}."), None),
             Do::OpenApp => (format!("I opened {path} on {on}."), None),
+            Do::WhatUsesIt => (usage(data, on), None),
             Do::MarkInUse => (format!("eef keeps its work away from {on}."), None),
             Do::MarkFree => (format!("eef may use {on} again."), None),
             _ => (String::new(), None),
         }
     }
+}
+
+/// Which programs use the most, in a few lines. Only plain names: a program
+/// may be called anything, and a model of hers reads this later.
+fn usage(data: &Value, on: &str) -> String {
+    const GB: f64 = 1_073_741_824.0;
+    let (used, all) = (&data["memory_used_bytes"], &data["memory_total_bytes"]);
+    let (Some(used), Some(all)) = (used.as_f64(), all.as_f64()) else {
+        return format!("eef on {on} can't tell me that yet. It needs a newer version there.");
+    };
+    let name = |program: &Value| {
+        let name = program["name"].as_str().unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        let plain = |c: &char| c.is_alphanumeric() || " .-_+".contains(*c);
+        name.chars().filter(plain).take(40).collect::<String>()
+    };
+    let list = |by: &str| data[by].as_array().cloned().unwrap_or_default();
+    let mut say = format!(
+        "{on} uses {:.1} of {:.0} GB of its memory.",
+        used / GB,
+        all / GB
+    );
+    let memory = list("by_memory");
+    if !memory.is_empty() {
+        say += " The most goes to:";
+    }
+    for program in &memory {
+        let bytes = program["memory_bytes"].as_f64().unwrap_or_default();
+        say += &format!("\n{}: {:.1} GB", name(program), bytes / GB);
+    }
+    let busy = list("by_cpu");
+    let busy = busy.iter().take(3).map(|program| {
+        let percent = program["cpu_percent"].as_f64().unwrap_or_default();
+        format!("{} {percent:.0}%", name(program))
+    });
+    let busy = busy.collect::<Vec<_>>().join(", ");
+    if !busy.is_empty() {
+        say += &format!("\nThe processor works for: {busy}.");
+    }
+    if data["hidden_processes"].as_u64() > Some(0) && memory.is_empty() {
+        say += " I may not see which programs that is.";
+    }
+    say
+}
+
+#[cfg(test)]
+#[test]
+fn what_uses_the_memory_is_said_plainly() {
+    let gb = |n: u64| n * 1_073_741_824;
+    let data = json!({"memory_used_bytes": gb(12), "memory_total_bytes": gb(32), "hidden_processes": 0,
+        "by_memory": [{"name": "chrome.exe", "memory_bytes": gb(4)}, {"name": "a\"{b}\n.exe", "memory_bytes": gb(1)}],
+        "by_cpu": [{"name": "game.exe", "cpu_percent": 41.2}]});
+    assert_eq!(
+        usage(&data, "Desk"),
+        "Desk uses 12.0 of 32 GB of its memory. The most goes to:\nchrome: 4.0 GB\nab: 1.0 GB\n\
+         The processor works for: game 41%."
+    );
+    assert!(usage(&json!({"processes": []}), "Shelf").contains("newer version"));
 }
 
 fn one_line(text: &str) -> String {
