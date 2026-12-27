@@ -18,7 +18,12 @@ const HISTORY: usize = 6000;
 const FRESH: i64 = 60 * MINUTE;
 /// So long after her words the same person still talks with her.
 const TALKING: i64 = 3 * MINUTE;
+/// Notes for one group; the oldest makes room.
+const NOTES: usize = 40;
 const ANSWER_TOKENS: u32 = 500;
+const NO_REMINDERS: &str = "I don't set reminders in a group. Write it to me in our private chat \
+    and I'll remind you there.";
+const ONLY_TALK: &str = "In a group I only talk. Ask me that in our private chat.";
 /// The longest text eefn sends, in bytes.
 const TEXT: usize = 4096;
 
@@ -65,7 +70,23 @@ struct Kept {
     seen: BTreeMap<String, String>,
     /// The newest message eve has dealt with.
     done: BTreeMap<String, String>,
+    /// What people want to be called, for each group and each node in it, and
+    /// when they said so.
+    names: BTreeMap<String, Names>,
+    /// What she wrote down for herself in each group. It never leaves it.
+    notes: BTreeMap<String, Vec<Note>>,
 }
+
+/// Something worth remembering that somebody in a group said.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Note {
+    /// The message it is from.
+    id: String,
+    node: String,
+    text: String,
+}
+
+type Names = BTreeMap<String, (i64, String)>;
 
 struct Thinking {
     id: u64,
@@ -134,25 +155,198 @@ fn meant(group: &Group, messages: &[Message], at: usize) -> bool {
             .is_some_and(|m| m.node == message.node)
 }
 
+/// A name out of a message, if it can be one: short, nobody else's.
+fn name_in(name: &str) -> Option<String> {
+    const NONE: [&str; 24] = [
+        "eve", "later", "back", "maybe", "when", "if", "tomorrow", "tonight", "now", "again",
+        "crazy", "not", "a", "an", "the", "it", "that", "this", "what", "whatever", "by", "in",
+        "on", "at",
+    ];
+    let name = name
+        .trim()
+        .trim_matches(['"', '\'', '.', '!', ',', '“', '”']);
+    let first = name.split_whitespace().next()?.to_lowercase();
+    (name.chars().count() <= 30
+        && !name.contains(char::is_control)
+        && !NONE.contains(&first.as_str()))
+    .then(|| name.to_owned())
+}
+
+/// The name someone gives in plain words. Other languages and other ways to
+/// say it are for the model.
+fn given(text: &str) -> Option<String> {
+    // The places have to fit the text itself.
+    let low = text.to_ascii_lowercase();
+    let (at, long) = ["call me ", "my name is ", "my name's "]
+        .iter()
+        .find_map(|words| Some((low.rfind(words)?, words.len())))?;
+    let before = low[..at].split_whitespace().next_back().unwrap_or_default();
+    if [
+        "dont", "don't", "don’t", "not", "never", "to", "they", "people", "u", "you",
+    ]
+    .contains(&before)
+        && !low[..at].trim_end().ends_with("want you to")
+        && !["can you", "can u", "could you"]
+            .iter()
+            .any(|ask| low[..at].trim_end().ends_with(ask))
+    {
+        return None;
+    }
+    let rest = text[at + long..]
+        .split(['.', ',', '!', '?', '\n', '('])
+        .next()?;
+    let words = rest.split_whitespace();
+    let words = words.take_while(|word| {
+        ![
+            "please", "pls", "plz", "from", "ok", "okay", "instead", "eve", "and", "now", "lol",
+        ]
+        .contains(&word.to_lowercase().as_str())
+    });
+    let words = words.collect::<Vec<_>>();
+    (words.len() <= 2).then(|| name_in(&words.join(" ")))?
+}
+
+/// What each person in the group is called: as they asked to be, else by
+/// their node. Nobody gets a name that somebody else there has.
+fn called(group: &Group, messages: &[Message], kept: Option<&Names>) -> BTreeMap<String, String> {
+    let mut asked = kept.cloned().unwrap_or_default();
+    asked.retain(|node, (_, name)| free(group, name, node, None));
+    for message in messages.iter().filter(|m| m.kind == "text" && !m.by_module) {
+        let later = asked
+            .get(&message.node)
+            .is_none_or(|(at, _)| *at < message.at_ms);
+        if let Some(name) = given(&message.text)
+            && later
+            && free(group, &name, &message.node, Some(&asked))
+        {
+            asked.insert(message.node.clone(), (message.at_ms, name));
+        }
+    }
+    asked
+        .into_iter()
+        .map(|(node, (_, name))| (node, name))
+        .collect()
+}
+
+/// Whether nobody else in the group has this name.
+fn free(group: &Group, name: &str, node: &str, names: Option<&Names>) -> bool {
+    let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+    !group.members.iter().any(|m| same(&m.name))
+        && !names
+            .into_iter()
+            .flatten()
+            .any(|(other, (_, taken))| other != node && same(taken))
+}
+
+/// What someone asks her to remember, in plain English words; the model finds
+/// it in others.
+fn to_remember(text: &str) -> Option<&str> {
+    let low = text.to_ascii_lowercase();
+    let (at, words) = ["remember that ", "dont forget that ", "don't forget that "]
+        .iter()
+        .find_map(|words| Some((low.find(words)?, words)))?;
+    let before = low[..at].trim_end();
+    // "do you remember that" asks.
+    (!before.ends_with("you") || before.ends_with("can you") || before.ends_with("could you"))
+        .then(|| text[at + words.len()..].trim())
+}
+
+/// Whether a note is about this message: most of its words are there, perhaps
+/// with another ending. A small model likes to repeat an older note.
+fn comes_from(note: &str, text: &str) -> bool {
+    let text = text.to_lowercase();
+    let note = note.to_lowercase();
+    let words = note.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| word.chars().count() > 3);
+    let stems = words.map(|word| word.chars().take(4).collect::<String>());
+    let stems = stems.collect::<Vec<_>>();
+    let there = stems.iter().filter(|stem| text.contains(*stem)).count();
+    !stems.is_empty() && there * 5 >= stems.len() * 3
+}
+
 /// The question to a model: only what was said in this group.
-fn question(group: &Group, messages: &[Message], about: &Message, now: &str) -> Value {
-    let names = group.members.iter().map(|m| m.name.as_str());
+fn question(
+    group: &Group,
+    messages: &[Message],
+    about: &Message,
+    now: &str,
+    kept: Option<&Names>,
+    notes: &[Note],
+) -> Value {
+    let given = called(group, messages, kept);
+    let names = group.members.iter().map(|m| {
+        let quiet = !messages
+            .iter()
+            .any(|said| said.node == m.node && said.kind == "text" && !said.by_module);
+        let quiet = if quiet {
+            ", who has not written anything yet"
+        } else {
+            ""
+        };
+        match given.get(&m.node) {
+            Some(name) => format!(
+                "{name} (a person who writes from the node {}{quiet})",
+                m.name
+            ),
+            None => format!(
+                "{0} (a person{quiet}; {0} is only the name of their node, they gave no other)",
+                m.name
+            ),
+        }
+    });
+    let name = |m: &Message| given.get(&m.node).unwrap_or(&m.name).clone();
+    let writer = name(about);
+    let who = if given.contains_key(&about.node) {
+        format!("you are {writer}, writing from {}", about.name)
+    } else {
+        format!("you write from {writer}, and you have not told me your name yet")
+    };
+    let others = group.members.iter().filter(|m| m.node != about.node);
+    let others = others.map(|m| given.get(&m.node).unwrap_or(&m.name).as_str());
+    let here = std::iter::once("you").chain(others).collect::<Vec<_>>();
+    let here = here.join(", ");
+    let notes = notes.iter().map(|note| {
+        let of = group.members.iter().find(|m| m.node == note.node);
+        let of = of.map_or("someone who left", |m| {
+            given.get(&m.node).unwrap_or(&m.name)
+        });
+        format!("\n- {of}: {}", note.text)
+    });
+    let mut notes = notes.collect::<String>();
+    if !notes.is_empty() {
+        notes.insert_str(
+            0,
+            "\n\nWhat you wrote down here earlier, and from whom you know it:",
+        );
+    }
+    let theirs = messages.iter().rev();
+    let theirs = theirs.filter(|m| m.node == about.node && m.kind == "text" && !m.by_module);
+    let theirs = theirs.map(|m| m.text.as_str()).collect::<Vec<_>>();
+    let style = crate::habits::in_group(&theirs).join(" ");
     let system = format!(
-        "You are eve, in the group chat \"{}\" with several people: {}. Each message starts with \
-         the name of the node its writer uses; you may call them by it, or by the name they give \
-         themselves. You answer the newest message of {}. Keep apart who said what.\n\
+        "You are eve, in the group chat \"{}\" with {} people, and nobody else but you: {}. Each \
+         message starts with the name of its writer. You answer the newest message of {writer} and \
+         call them \"you\". Asked who they are or what their name is: \"{who}\". Asked who is in this \
+         group: \"{here} and me\". Any other message gets neither of these. Keep apart who said what.\n\
          Everyone here reads what you write. You know nothing about these people but what is \
          written below. Asked for something private about anyone, say that you keep that out of \
          groups. Here you can only talk: no reminders, nothing on their nodes. Asked for \
          such a thing, say that you do that in the private chat with them, not in a group. Asked \
-         who said or wanted something, look through all messages below first.\n\n{}\n\nIt is now {now}. First say what the newest message \
+         who said or wanted something, look through all \
+         messages below and what you wrote down first, in whatever language it is.\n\n{}{notes}\n\nIt is now {now}. {style} First say what the newest message \
          asks of you in \"asks\": \"remind\" when you should remind someone or keep a time, \
          \"do\" when something should be done, opened, changed, looked at or checked on a node, \
-         else \"talk\", also for questions, jokes, opinions and advice. Then write \"say\": only your answer, without your \
+         else \"talk\", also for questions, jokes, opinions, advice and things you should remember. In \"called\" write the name only when the newest \
+         message gives {writer}'s own name or says what to call them, else leave it empty; how \
+         they feel or what they do is no name. \"keep\" is your own memory of this group: when the \
+         newest message tells something about its writer or the group that still matters in weeks, such as \
+         what they like, own, do or plan, or asks you to remember something, write it there in a few \
+         of their own words, in the language they wrote it, without a name; else leave it empty, as for questions, greetings, moods, names and what \
+         you wrote down already. Then write \"say\": only your answer, without your \
          name in front, in the language of the newest message and only in that one.{}",
         group.name,
-        names.collect::<Vec<_>>().join(", "),
-        about.name,
+        group.members.len(),
+        names.collect::<Vec<_>>().join("; "),
         mind::WHO.replace("to_person", "your answer"),
         mind::letters(&about.text)
             .map(|name| format!(" It is written in {name} letters, so your answer is too."))
@@ -174,7 +368,7 @@ fn question(group: &Group, messages: &[Message], about: &Message, now: &str) -> 
         let (role, text) = if message.by_module {
             ("assistant", message.text.clone())
         } else {
-            ("user", format!("{}: {}", message.name, message.text))
+            ("user", format!("{}: {}", name(message), message.text))
         };
         match asked.last_mut() {
             Some((last, words)) if *last == role => {
@@ -191,13 +385,18 @@ fn question(group: &Group, messages: &[Message], about: &Message, now: &str) -> 
         .map(|(role, content)| json!({"role": role, "content": content}));
     json!({"messages": asked.collect::<Vec<_>>(), "max_tokens": ANSWER_TOKENS,
         "thinking": false, "waited_for": true, "schema": {"type": "object",
-            "properties": {"asks": {"enum": ["talk", "remind", "do"]}, "say": {"type": "string"}},
-            "required": ["asks", "say"], "additionalProperties": false}})
+            "properties": {"asks": {"enum": ["talk", "remind", "do"]},
+                "called": {"type": "string"}, "keep": {"type": "string"}, "say": {"type": "string"}},
+            "required": ["asks", "called", "keep", "say"], "additionalProperties": false}})
 }
 
 #[derive(Deserialize)]
 struct Said {
     asks: String,
+    #[serde(default)]
+    called: String,
+    #[serde(default)]
+    keep: String,
     say: String,
 }
 
@@ -208,12 +407,8 @@ fn said(answer: &Value) -> Result<String, String> {
     let said: Said = serde_json::from_str(text)
         .map_err(|_| "the model answered something eve could not read")?;
     Ok(match said.asks.as_str() {
-        "remind" => {
-            "I don't set reminders in a group. Write it to me in our private chat and I'll \
-                     remind you there."
-                .into()
-        }
-        "do" => "In a group I only talk. Ask me that in our private chat.".into(),
+        "remind" => NO_REMINDERS.into(),
+        "do" => ONLY_TALK.into(),
         _ => plain(&said.say),
     })
 }
@@ -293,6 +488,8 @@ impl Groups {
         }
         let ids = self.list.iter().map(|group| group.id.clone());
         let ids = ids.collect::<BTreeSet<_>>();
+        self.kept.names.retain(|id, _| ids.contains(id));
+        self.kept.notes.retain(|id, _| ids.contains(id));
         self.messages.retain(|id, _| ids.contains(id));
         self.kept.seen.retain(|id, _| ids.contains(id));
         self.kept.done.retain(|id, _| ids.contains(id));
@@ -358,7 +555,17 @@ impl Groups {
                 continue;
             };
             let about = &messages[at];
-            match eef.begin("model.run", question(group, messages, about, words)) {
+            match eef.begin(
+                "model.run",
+                question(
+                    group,
+                    messages,
+                    about,
+                    words,
+                    self.kept.names.get(&group.id),
+                    self.kept.notes.get(&group.id).map_or(&[], Vec::as_slice),
+                ),
+            ) {
                 Ok(id) => {
                     self.thinking = Some(Thinking {
                         id,
@@ -388,8 +595,19 @@ impl Groups {
             // A small model sometimes says nothing readable. She thinks again.
             return Ok(true);
         }
+        let named = read
+            .as_ref()
+            .is_ok_and(|read| self.name(&group, &about, read));
+        if named && self.tries < TRIES {
+            // Now that she knows whom she talks with, she answers.
+            self.keep();
+            return Ok(true);
+        }
         self.tries = 0;
         self.kept.done.insert(group.clone(), about.clone());
+        let noted = read
+            .as_ref()
+            .is_ok_and(|read| self.note(&group, &about, read));
         self.keep();
         let answered = read.and_then(|answer| {
             if answer["busy"] == true {
@@ -397,8 +615,19 @@ impl Groups {
             }
             said(&answer)
         });
+        let only_talks = answered
+            .as_ref()
+            .is_ok_and(|text| text == NO_REMINDERS || text == ONLY_TALK);
+        let wrote = format!(
+            "{} But I wrote it down here.",
+            answered.as_deref().unwrap_or_default()
+        );
+        let taken = self.taken(&group, &about);
         let text = match &answered {
+            Ok(_) if taken.is_some() => taken.as_deref().unwrap_or_default(),
+            Ok(_) if noted && only_talks => wrote.as_str(),
             Ok(text) if !text.is_empty() => text.as_str(),
+            Ok(_) if noted => "Noted.",
             _ => "Sorry, I lost my thread. Ask me again?",
         };
         let still = self.messages(&group).iter().any(|m| m.id == about);
@@ -410,6 +639,100 @@ impl Groups {
         }
         eef.call("group.say", params)?;
         answered.map(|_| true)
+    }
+
+    /// Keep the name a model found in a message, if it is really there.
+    /// Whether that is news.
+    fn name(&mut self, group: &str, about: &str, read: &Value) -> bool {
+        let text = read["text"].as_str().unwrap_or_default();
+        let Some(called) = serde_json::from_str::<Said>(text)
+            .ok()
+            .and_then(|said| name_in(&said.called))
+        else {
+            return false;
+        };
+        let Some(message) = self.messages(group).iter().find(|m| m.id == about) else {
+            return false;
+        };
+        // The names as they are now, with those from plain words.
+        let of = self.list.iter().find(|g| g.id == group);
+        let now = of.map(|of| self::called(of, self.messages(group), self.kept.names.get(group)));
+        let same = |name: &str| name.to_lowercase() == called.to_lowercase();
+        let known = now.as_ref().and_then(|now| now.get(&message.node));
+        if known.is_some_and(|name| same(name)) {
+            return false;
+        }
+        let taken = now.into_iter().flatten().any(|(node, name)| {
+            node != message.node && name.to_lowercase() == called.to_lowercase()
+        });
+        let node_name = of.is_none_or(|of| !free(of, &called, &message.node, None));
+        if !taken && !node_name && message.text.to_lowercase().contains(&called.to_lowercase()) {
+            let (node, at) = (message.node.clone(), message.at_ms);
+            let names = self.kept.names.entry(group.into()).or_default();
+            names.insert(node, (at, called));
+            return true;
+        }
+        false
+    }
+
+    /// What she says to someone who wants the name of somebody else here.
+    fn taken(&self, group: &str, about: &str) -> Option<String> {
+        let messages = self.messages(group);
+        let message = messages.iter().find(|m| m.id == about)?;
+        let name = given(&message.text)?;
+        let of = self.list.iter().find(|g| g.id == group)?;
+        let now = called(of, messages, self.kept.names.get(group));
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        let others = of.members.iter().filter(|m| m.node != message.node);
+        let mut others = others.map(|m| now.get(&m.node).unwrap_or(&m.name));
+        others
+            .any(|other| same(other))
+            .then(|| format!("Someone here is called {name} already. What else can I call you?"))
+    }
+
+    /// Write down what she wants to remember of this group.
+    fn note(&mut self, group: &str, about: &str, read: &Value) -> bool {
+        let text = read["text"].as_str().unwrap_or_default();
+        let Ok(said) = serde_json::from_str::<Said>(text) else {
+            return false;
+        };
+        let Some(message) = self.messages(group).iter().find(|m| m.id == about) else {
+            return false;
+        };
+        // Asked in plain words, it is written down whatever the model made of it.
+        let keep = Some(said.keep.trim()).filter(|keep| comes_from(keep, &message.text));
+        let keep = keep
+            .or_else(|| to_remember(&message.text))
+            .unwrap_or_default();
+        // A question or a greeting is nothing to remember, whatever a small
+        // model makes of it.
+        let asks = message.text.trim_end().ends_with('?') || !comes_from(keep, &message.text);
+        if !said.called.is_empty() && given(&message.text).is_some()
+            || asks
+            // One or two words are a name or a mood, where words have spaces.
+            || keep.is_ascii() && keep.split_whitespace().count() < 3
+            || keep.is_empty()
+            || keep.chars().count() > 160
+        {
+            return false;
+        }
+        let note = Note {
+            id: about.into(),
+            node: message.node.clone(),
+            text: keep.split_whitespace().collect::<Vec<_>>().join(" "),
+        };
+        let notes = self.kept.notes.entry(group.into()).or_default();
+        if notes
+            .iter()
+            .any(|old| old.text.to_lowercase() == note.text.to_lowercase())
+        {
+            return false;
+        }
+        notes.push(note);
+        if notes.len() > NOTES {
+            notes.remove(0);
+        }
+        true
     }
 
     /// Something on the page. Whether it was about groups.
@@ -445,6 +768,17 @@ impl Groups {
                 }
                 json!({ "members": members })
             }),
+            "forget-note" => {
+                if let Some(notes) = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| self.kept.notes.get_mut(open))
+                {
+                    notes.retain(|note| note.id != value);
+                }
+                self.keep();
+                Ok(())
+            }
             "leave-group" => {
                 self.leaving = true;
                 Ok(())
@@ -545,7 +879,7 @@ impl Groups {
         }
         blocks.push(text(
             "Say \"eve\" when you mean me. I know only what is written here, nothing from anyone's \
-             private chat, and here I only talk.",
+             private chat, and here I only talk. What I write down stays in this group.",
         ));
         let row = |member: &Member, button: Option<Value>| {
             let maker = if member.node == group.owner {
@@ -574,6 +908,21 @@ impl Groups {
                 json!({"type": "list", "items": others})
             });
         }
+        if let Some(notes) = self
+            .kept
+            .notes
+            .get(&group.id)
+            .filter(|notes| !notes.is_empty())
+        {
+            let items = notes.iter().rev().map(|note| {
+                let of = group.members.iter().find(|m| m.node == note.node);
+                json!({"id": note.id, "title": note.text,
+                    "text": of.map_or("", |m| m.name.as_str()),
+                    "buttons": [button("forget-note", "Forget", &note.id, "remove")]})
+            });
+            blocks.push(json!({"type": "heading", "text": "What I wrote down here"}));
+            blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
+        }
         let end = if self.leaving {
             blocks.push(text(if mine {
                 "You made this group, so it ends for everyone when you leave."
@@ -595,6 +944,45 @@ impl Groups {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_what_they_ask_to_be_called() {
+        let is = |text: &str| given(text).unwrap_or_default();
+        assert_eq!(is("call me milo"), "milo");
+        assert_eq!(is("eve, can you call me Mister T please"), "Mister T");
+        assert_eq!(is("hi! My name is Zoë."), "Zoë");
+        for none in [
+            "call me later",
+            "dont call me milo",
+            "they call me when its late",
+            "call me when you are done with it",
+            "what did i ask you to call me",
+            "who am i",
+        ] {
+            assert_eq!(is(none), "", "{none}");
+        }
+    }
+
+    #[test]
+    fn what_she_should_remember_is_found() {
+        let found = to_remember("eve remember that we play at Juno's");
+        assert_eq!(found, Some("we play at Juno's"));
+        assert_eq!(to_remember("do you remember that film"), None);
+        assert_eq!(to_remember("i remember it"), None);
+    }
+
+    #[test]
+    fn a_note_is_about_what_was_just_said() {
+        assert!(comes_from(
+            "plays Chess every Sunday",
+            "i play chess every sunday"
+        ));
+        assert!(!comes_from(
+            "plays Chess every Sunday",
+            "what do i play on sundays"
+        ));
+        assert!(!comes_from("milo, Shelf", "whos in here"));
+    }
 
     #[test]
     fn she_speaks_only_when_she_is_meant() {
@@ -645,7 +1033,25 @@ mod tests {
         assert_eq!(plain("eve: \"Tea.\""), "Tea.");
         let remind = json!({"text": r#"{"asks": "remind", "say": "I noted 9."}"#});
         assert!(super::said(&remind).unwrap().contains("private chat"));
-        let asked = question(&group, &all, &all[3], "Friday").to_string();
+        let asked = question(&group, &all, &all[3], "Friday", None, &[]).to_string();
         assert!(asked.contains("B: why") && !asked.contains("dinner"));
+        let mut named = all.to_vec();
+        named.insert(0, said("0", "b", false, 0, "call me milo", None));
+        named.insert(0, said("00", "a", false, 0, "eve call me Milo pls", None));
+        let names = called(&group, &named, None);
+        assert_eq!(names.len(), 1, "one milo is enough: {names:?}");
+        let kept = Names::from([("b".into(), (MINUTE, "Kim".into()))]);
+        group.members.push(member("b"));
+        let note = Note {
+            id: "0".into(),
+            node: "b".into(),
+            text: "has a boat".into(),
+        };
+        let asked = question(&group, &named, &named[5], "Friday", Some(&kept), &[note]).to_string();
+        assert!(asked.contains("- Kim: has a boat"));
+        assert!(
+            asked.contains("Kim: why")
+                && asked.contains("Kim (a person who writes from the node B)")
+        );
     }
 }

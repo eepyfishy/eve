@@ -1835,3 +1835,39 @@ fn a_group_and_a_private_chat_never_mix() {
     assert!(!shelf.page().contains("Ask Mika."));
     desk.check();
 }
+
+#[test]
+fn a_group_has_names_and_notes_of_its_own() {
+    let shared = Rc::default();
+    let mut desk = Place::new("desk", &["models", "groups"], &shared);
+    desk.press("call-me", "Mika");
+    desk.press("new-group", "");
+    desk.press("make-group", "Friends");
+    let tell = |desk: &mut Place, called: &str, keep: &str, say: &str| {
+        let (id, _) = desk.node.asked.last().unwrap();
+        let text = json!({"asks": "talk", "called": called, "keep": keep, "say": say});
+        desk.hear(json!({"id": id, "result": {"complete": true, "text": text.to_string()}}));
+    };
+    let asked = |desk: &Place| desk.node.asked.last().unwrap().1.to_string();
+    // A name only the model understands: she answers once she knows it.
+    desk.press("group-say", "nenn mich Juno");
+    assert!(asked(&desk).contains("you have not told me your name yet"));
+    let before = desk.node.asked.len();
+    tell(&mut desk, "Juno", "", "Who are you?");
+    assert_eq!(desk.node.asked.len(), before + 1);
+    assert!(asked(&desk).contains("you are Juno, writing from DESK"));
+    tell(&mut desk, "Juno", "", "Hallo Juno.");
+    assert!(desk.page().contains("Hallo Juno."), "{}", desk.page());
+    assert!(!desk.page().contains("Who are you?"), "{}", desk.page());
+    // An older note is not written down again, a new one is.
+    desk.press("group-say", "eve remember that film night is on saturday");
+    tell(&mut desk, "", "", "Okay.");
+    assert!(desk.page().contains("What I wrote down here"));
+    desk.press("group-say", "what is on?");
+    assert!(asked(&desk).contains("- Juno: film night is on saturday"));
+    tell(&mut desk, "", "film night is on saturday", "Film night.");
+    let note = desk.button("forget-note");
+    desk.press("forget-note", &note);
+    assert!(!desk.page().contains("What I wrote down here"));
+    desk.check();
+}

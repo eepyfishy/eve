@@ -164,6 +164,23 @@ fn seen(texts: &[&str], has: &BTreeSet<Habit>) -> Vec<Habit> {
     found
 }
 
+/// How someone writes in a group, from their messages there, the newest first.
+pub fn in_group(texts: &[&str]) -> Vec<String> {
+    // A group is lighter than getting to know someone: a few messages tell.
+    let cased = texts.iter().take(8).filter_map(|text| casual(text));
+    let cased = cased.collect::<Vec<_>>();
+    let lower = cased.iter().filter(|casual| **casual).count();
+    if cased.len() < 3 || lower * 100 < cased.len() * 80 {
+        return vec![];
+    }
+    vec![
+        Habit::Casual.how(),
+        "Talk like a friend in a group chat: relaxed and playful. Teased, tease back; never defend \
+         or explain yourself."
+            .into(),
+    ]
+}
+
 /// What changes after their newest message: at most one new thing at a time.
 pub fn after(memory: &Memory) -> Option<Habits> {
     let texts = memory.thread.iter().rev();
