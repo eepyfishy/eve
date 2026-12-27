@@ -6,8 +6,9 @@ use crate::eef::{Eef, answer};
 use crate::group::Groups;
 use crate::memory::{By, Kept, LOOKED, Memory, Reminded, Wish};
 use crate::settings::{
-    self, Change, Named, asks_figures, asks_state, called, looks_again, may_want_a_look, meant,
-    names_node, only_names, speaks_of, told_to, told_to_look, told_to_use, wants_sense,
+    self, Change, Named, asks_figures, asks_state, asks_where, called, looks_again,
+    may_want_a_look, meant, names_node, only_names, speaks_of, told_to, told_to_look, told_to_use,
+    wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
@@ -94,6 +95,34 @@ fn figures(name: &str, how: &str) -> Option<String> {
     });
     let parts = parts.collect::<Vec<_>>().join(", ");
     (!parts.is_empty()).then(|| format!("{name}: {parts}."))
+}
+
+#[cfg(test)]
+#[test]
+fn now_asks_again_where_they_are() {
+    let asks = |text: &str, before: &[&str]| asks_where(text, before.iter().copied());
+    for text in [
+        "eve where am i",
+        "what am i usaing",
+        "which pc am I on right now?",
+        "Where am I",
+    ] {
+        assert!(asks(text, &[]), "{text}");
+    }
+    assert!(asks(
+        "now",
+        &["now?", "what abt now", "eve where am i", "hi"]
+    ));
+    assert!(!asks("now", &["is it raining", "where am i"]));
+    assert!(!asks("now", &[]));
+    for text in [
+        "where am i in the world",
+        "where are my keys",
+        "what am i doing wrong",
+        "what should i do now",
+    ] {
+        assert!(!asks(text, &["where am i"]), "{text}");
+    }
 }
 
 #[cfg(test)]
@@ -1223,6 +1252,26 @@ impl Eve {
                     }
                 }
                 let vague = !thought.to_person.contains(|c: char| c.is_ascii_digit());
+                // Where they are is known from the message itself.
+                let theirs = memory.thread.iter().rev();
+                let theirs = theirs.filter(|said| said.is.by == crate::memory::By::Person);
+                let before = theirs.skip(1).map(|said| said.is.text.as_str());
+                let place = if asks_where(words, before) {
+                    let at = mind::last_node(&memory);
+                    let names = |id: &str| Some(id) == at;
+                    let here = nodes.iter().find(|(id, ..)| names(id));
+                    let wrong = |name: &str| {
+                        let says = |name| names_node(&thought.to_person, name);
+                        !says(name) || nodes.iter().any(|(id, other, _)| !names(id) && says(other))
+                    };
+                    here.filter(|(_, name, _)| wrong(name))
+                        .map(|(_, name, _)| format!("You're on {name} now."))
+                } else {
+                    None
+                };
+                if place.is_some() {
+                    tasks.clear();
+                }
                 let figures = if asks_figures(words)
                     && (vague || !tasks.is_empty() || thought.wants_done(&memory))
                 {
@@ -1352,6 +1401,8 @@ impl Eve {
                 if tasks.is_empty() && !first.is_empty() {
                     // What really happened, not what the model says of it.
                     say = first;
+                } else if let Some(place) = place {
+                    say = place;
                 } else if let Some(figures) = figures {
                     say = figures;
                 } else if tasks.is_empty() {

@@ -376,6 +376,11 @@ fn sums_are_plain_words() {
 /// Without the words they told her how to be with, which small models say
 /// before the answer: "Casual. Noted."
 pub fn unlabelled(say: &str, manner: Option<&str>) -> String {
+    // Nor the note about where a message came from.
+    let say = match say.strip_prefix(MOVED).and_then(|say| say.split_once(')')) {
+        Some((_, rest)) => rest.trim_start(),
+        None => say,
+    };
     let rest = || {
         let manner = manner?.trim().trim_end_matches('.');
         let head = say.get(..manner.len())?;
@@ -1372,7 +1377,10 @@ fn reminded(memory: &Memory) -> String {
     )
 }
 
-fn last_node(memory: &Memory) -> Option<&str> {
+/// What stands before a message that came from another node than the last one.
+const MOVED: &str = "(now writing from ";
+
+pub fn last_node(memory: &Memory) -> Option<&str> {
     let last = memory.thread.iter().rfind(|said| said.is.by == By::Person);
     last.map(|said| said.is.node.as_str())
 }
@@ -1481,8 +1489,18 @@ pub fn question(
         recent.push(&said.is);
     }
     let mut messages: Vec<(&str, String)> = vec![("system", system)];
+    // Her own last answer about where they are would weigh more than the note
+    // above, so a move to another node stands where it happened.
+    let mut at = None;
     for said in recent.into_iter().rev() {
-        let words = said.brief.as_ref().unwrap_or(&said.text);
+        let mut words = said.brief.clone().unwrap_or_else(|| said.text.clone());
+        if said.by == By::Person {
+            let name = nodes.iter().find(|(id, ..)| *id == said.node);
+            if let Some((_, name, _)) = name.filter(|_| at.is_some_and(|at| at != &said.node)) {
+                words = format!("{MOVED}{name}) {words}");
+            }
+            at = Some(&said.node);
+        }
         let role = match said.by {
             By::Person => "user",
             By::Eve => "assistant",
@@ -1490,10 +1508,10 @@ pub fn question(
         match messages.last_mut() {
             Some((last, text)) if *last == role => {
                 text.push('\n');
-                text.push_str(words);
+                text.push_str(&words);
             }
             Some(("system", _)) if role == "assistant" => {}
-            _ => messages.push((role, words.clone())),
+            _ => messages.push((role, words)),
         }
     }
     let messages = messages

@@ -277,6 +277,54 @@ pub fn only_names(text: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether they ask which of their nodes they are at. `before` are their
+/// earlier messages, newest first: "now?" asks the same once more.
+pub fn asks_where<'a>(text: &str, mut before: impl Iterator<Item = &'a str>) -> bool {
+    const PCS: [&str; 7] = [
+        "pc", "computer", "node", "laptop", "device", "machine", "desktop",
+    ];
+    const AGAIN: [&str; 14] = [
+        "now", "and", "what", "abt", "about", "how", "again", "right", "so", "ok", "okay", "eve",
+        "rn", "then",
+    ];
+    let asks = |words: &[String]| {
+        let words = words.strip_prefix(&["eve".to_owned()]).unwrap_or(words);
+        let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+        let end = |rest: &[&str]| {
+            rest.iter()
+                .all(|w| ["now", "right", "rn", "eve", "again"].contains(w))
+        };
+        match words[..] {
+            ["where", "am", "i", ref rest @ ..] | ["guess", "where", "i", "am", ref rest @ ..] => {
+                end(rest)
+            }
+            ["what", "am", "i", how, ref rest @ ..] => {
+                (how == "on" || how.starts_with("us")) && end(rest)
+            }
+            ["what" | "which", pc, "am", "i", how, ref rest @ ..] => {
+                PCS.contains(&pc)
+                    && (["on", "at"].contains(&how) || how.starts_with("us"))
+                    && end(rest)
+            }
+            _ => false,
+        }
+    };
+    let words = split(text);
+    if asks(&words) {
+        return true;
+    }
+    let again = |words: &[String]| {
+        words.len() <= 5
+            && (has(words, "now") || has(words, "again") || has(words, "rn"))
+            && words.iter().all(|word| AGAIN.contains(&word.as_str()))
+    };
+    let mut before = before.by_ref().map(split);
+    again(&words)
+        && before
+            .find(|words| !again(words))
+            .is_some_and(|words| asks(&words))
+}
+
 /// Whether they ask for a figure she has already: room on a drive or heat.
 pub fn asks_figures(text: &str) -> bool {
     let words = split(text);

@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "id": "eepyfishy.eve",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "kind": "runtime",
   "description": "eve, an assistant that is always there: remembers for you, keeps your routines and asks before doing anything",
-  "min_engine": "0.5.0-alpha.52",
+  "min_engine": "0.5.0-alpha.39",
   "level": "sandboxed",
-  "permissions": ["models", "notices", "status", "jobs", "settings", "groups"],
+  "permissions": ["models", "notices", "status", "jobs", "settings"],
   "service": {"command": "bin/eve.exe", "args": ["{data}"], "restart": "always", "link": true}
 }
