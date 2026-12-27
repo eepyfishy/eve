@@ -234,6 +234,7 @@ fn leaving(node: &Value) -> Option<&'static str> {
         "update" => "restarting to update eef, back in a moment",
         "stop" => "eef was closed there",
         "computer" => "the whole computer is restarting",
+        "windows" => "the computer was shut down or restarted",
         _ => return None,
     })
 }
