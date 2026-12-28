@@ -12,7 +12,7 @@ use crate::settings::{
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
-use crate::{habits, mind, page};
+use crate::{habits, mind, name, page};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -103,6 +103,19 @@ fn tells_room(say: &str, real: &str) -> bool {
     free.into_iter().all(|free| said.contains(&free))
 }
 
+/// Without the heat, which has nothing to do with room.
+fn room_only(real: &str) -> String {
+    let parts = real.split("graphics card at ");
+    let mut parts = parts.map(|part| part.split_once("\u{b0}C, ").map_or(part, |(_, rest)| rest));
+    let first = parts.next().unwrap_or_default().to_owned();
+    first + &parts.collect::<String>()
+}
+
+/// What is kept for a name: nothing for her own.
+fn kept_as(her: &str) -> &str {
+    if her == name::EVE { "" } else { her }
+}
+
 /// Whether every number in her words is one of these.
 fn same_figures(say: &str, real: &str) -> bool {
     let numbers = |text: &str| {
@@ -178,6 +191,10 @@ fn only_the_figures_they_ask_for_are_said() {
     assert_eq!(figures("Desk", how).as_deref(), Some(is));
     assert_eq!(figures("Desk", "offline"), None);
     assert!(same_figures("You have 300 of 900 GB free.", is));
+    assert_eq!(
+        room_only("Desk: graphics card at 60 \u{b0}C, drive C: 300.0 of 900 GB free."),
+        "Desk: drive C: 300.0 of 900 GB free."
+    );
     let real = "Shelf: drive C: 100.0 of 400 GB free.";
     assert!(!tells_room("Shelf hat 400 GB frei.", real));
     assert!(tells_room("Shelf hat 100 GB frei.", real));
@@ -366,7 +383,11 @@ impl Eve {
             ("someone-new", _) => self.new_name = true,
             ("not-me", _) => self.is(None)?,
             ("say", Some(person)) if !value.is_empty() => {
-                let memory = Memory::load(eef, &person)?;
+                let mut memory = Memory::load(eef, &person)?;
+                if let Some(her) = crate::name::given(value) {
+                    memory.set(eef, "called", json!(kept_as(&her)))?;
+                    memory.called = Some(her).filter(|her| her != crate::name::EVE);
+                }
                 let key = memory.say(eef, By::Person, value, &self.node, false)?;
                 self.told.insert(key);
                 self.trouble = None;
@@ -378,7 +399,9 @@ impl Eve {
                     json!(change)["permission"]["on"] == true
                 };
                 let again = asked.iter().all(turns_on) && settings::turn_it_on(value);
-                if let Some(yes) = mind::yes_or_no(value).or(again.then_some(true)) {
+                let value = crate::name::without(value, memory.called.as_deref());
+                let short = crate::name::before(value, memory.her());
+                if let Some(yes) = mind::yes_or_no(short).or(again.then_some(true)) {
                     if !asked.is_empty() {
                         return self.decided(eef, &memory, &asked, yes);
                     }
@@ -425,6 +448,14 @@ impl Eve {
                         }
                     }
                     memory.forget(eef, &wish.note)?;
+                }
+            }
+            ("her-name", Some(person)) => {
+                let memory = Memory::load(eef, &person)?;
+                if value.is_empty() {
+                    memory.set(eef, "called", json!(""))?;
+                } else if let Some(her) = crate::name::fits(value) {
+                    memory.set(eef, "called", json!(kept_as(&her)))?;
                 }
             }
             ("manner", Some(person)) => {
@@ -1388,6 +1419,11 @@ impl Eve {
                         || !tasks.is_empty()
                         || thought.wants_done(&memory)
                         || !same_figures(&thought.to_person, &real);
+                    let real = if settings::speaks_of_room(words) {
+                        room_only(&real)
+                    } else {
+                        real
+                    };
                     Some(real).filter(|real| use_them && !real.is_empty())
                 } else {
                     None
@@ -1560,6 +1596,8 @@ impl Eve {
                     mind::age(&memory, clock::year(&*self.zone, (self.clock)()))
                 {
                     say = age;
+                } else if let Some(name) = mind::their_name(&memory) {
+                    say = name;
                 } else if let Some(figures) = figures {
                     say = figures;
                 } else if tasks.is_empty()
@@ -1605,6 +1643,19 @@ impl Eve {
                     say = format!("{first} I can't do that: {why}.").trim().into();
                 } else {
                     say = format!("{first} {say}").trim().into();
+                }
+                say = name::spelled(&name::kept(&say, memory.her(), words));
+                say = name::not_the_old(&say, memory.her(), &mind::names_given(&memory));
+                if name::given(words).is_some() {
+                    let has = say.to_lowercase();
+                    let her = memory.her();
+                    if !has.contains(&her.to_lowercase()) || has.contains("prefer") {
+                        say = if mind::english(words) {
+                            format!("Okay, {her} it is.")
+                        } else {
+                            format!("{her}!")
+                        };
+                    }
                 }
                 say = mind::with_help(say, words);
                 let key = memory.say(eef, By::Eve, &say, &self.node, false)?;

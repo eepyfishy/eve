@@ -8,6 +8,7 @@ mod group;
 mod habits;
 mod memory;
 mod mind;
+mod name;
 mod page;
 mod settings;
 mod tasks;

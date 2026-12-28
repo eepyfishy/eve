@@ -396,6 +396,8 @@ pub fn speaks_of_room(text: &str) -> bool {
             "eating",
             "using",
             "low",
+            "have",
+            "much",
             "running out",
             "more",
             "big",

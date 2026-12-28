@@ -1873,3 +1873,31 @@ fn a_group_has_names_and_notes_of_its_own() {
     assert!(!desk.page().contains("What I wrote down here"));
     desk.check();
 }
+
+#[test]
+fn everyone_calls_her_as_they_like() {
+    let shared = Rc::default();
+    let mut here = doing(&shared);
+    let asked =
+        |here: &Place| here.node.asked.last().unwrap().1["messages"][0]["content"].to_string();
+    here.press("say", "can i call you nova?");
+    assert!(asked(&here).contains("You are Nova, the assistant of"));
+    // The model may cling to its own name, or take the new one for theirs.
+    let mut no = reply("I prefer Eve.");
+    no["asks"] = json!(["remember"]);
+    no["remember"] = json!(["Name is Nova"]);
+    here.answer(no);
+    assert!(here.page().contains("Okay, Nova it is."));
+    assert!(!here.page().contains("Name is Nova"));
+    assert!(here.page().contains("Write to Nova") && here.page().contains("You call me Nova"));
+    here.press("say", "nova, who are you");
+    here.answer(reply("I'm Eve, an AI on your computers."));
+    assert!(here.page().contains("I'm Nova, an AI on your computers."));
+    here.press("her-name", "");
+    assert!(here.page().contains("Write to eve"));
+    here.press("say", "hi");
+    assert!(asked(&here).contains("You are eve, the assistant of"));
+    here.press("her-name", "Mochi");
+    assert!(here.page().contains("Write to Mochi"));
+    here.check();
+}

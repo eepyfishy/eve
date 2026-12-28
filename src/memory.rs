@@ -147,6 +147,8 @@ pub struct Memory {
     pub jobs: Vec<Kept<Job>>,
     /// Which question a node without a model asked the others to answer.
     pub help: Option<String>,
+    /// What this person calls her, when it is not eve.
+    pub called: Option<String>,
     /// How the person wants her to be with them, in their own words.
     pub manner: Option<String>,
     /// What she picked up from how they write.
@@ -177,6 +179,11 @@ fn notes<T: for<'a> Deserialize<'a>>(
 }
 
 impl Memory {
+    /// Her name with this person.
+    pub fn her(&self) -> &str {
+        self.called.as_deref().unwrap_or(crate::name::EVE)
+    }
+
     pub fn load(eef: &mut dyn Eef, person: &str) -> Result<Self, String> {
         let mut value = |name: &str| {
             let answer = eef.call("store.get", json!({"person": person, "name": name}))?;
@@ -194,6 +201,7 @@ impl Memory {
             Ok::<_, String>(answer["data"].as_str().map(str::to_owned))
         };
         let manner = value("manner")?.filter(|manner| !manner.is_empty());
+        let called = value("called")?.filter(|name| !name.is_empty());
         let habits = eef.call("store.get", json!({"person": person, "name": "habits"}))?;
         // Those of a newer eve that this one cannot read count as none.
         let habits = serde_json::from_value(habits["data"].clone()).unwrap_or_default();
@@ -202,6 +210,7 @@ impl Memory {
             person: person.into(),
             name,
             help,
+            called,
             manner,
             habits,
             reminded: serde_json::from_value(reminded["data"].clone()).ok(),

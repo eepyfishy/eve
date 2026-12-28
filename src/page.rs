@@ -88,7 +88,11 @@ pub fn person(
         })
         .map(|said| {
             let mine = said.is.by == By::Person;
-            let from = if mine { memory.name.as_str() } else { "eve" };
+            let from = if mine {
+                memory.name.as_str()
+            } else {
+                memory.her()
+            };
             json!({"id": said.key, "from": from, "mine": mine, "text": said.is.text,
                 "at_ms": said.at_ms})
         })
@@ -96,7 +100,7 @@ pub fn person(
     entries.reverse();
     let thinking = eve.thinks_of(&memory.person);
     if thinking {
-        entries.push(json!({"id": "thinking", "text": "eve is thinking"}));
+        entries.push(json!({"id": "thinking", "text": format!("{} is thinking", memory.her())}));
     }
     let mut blocks = if eve.uses.contains("groups") {
         eve.groups.channels(&eve.node)
@@ -119,7 +123,7 @@ pub fn person(
     }
     blocks.extend([
         json!({"type": "thread", "entries": entries}),
-        json!({"type": "ask", "name": "say", "label": "Write to eve", "button": "Send"}),
+        json!({"type": "ask", "name": "say", "label": format!("Write to {}", memory.her()), "button": "Send"}),
     ]);
     if memory.unanswered().is_some() && !thinking {
         if let Some((_, why)) = eve.trouble.as_ref().filter(|(p, _)| *p == memory.person) {
@@ -256,6 +260,15 @@ pub fn person(
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
     blocks.push(json!({"type": "heading", "text": "How I am with you"}));
+    if let Some(her) = &memory.called {
+        blocks.push(
+            json!({"type": "list", "items": [{"id": "her-name", "title": format!("You call me {her}"),
+            "text": "That is between us: others and groups call me as they like.",
+            "buttons": [button("her-name", "Back to eve", "", "remove")]}]}),
+        );
+    }
+    blocks.push(json!({"type": "ask", "name": "her-name",
+        "label": "Another name for me", "button": "Call me that"}));
     if let Some(manner) = &memory.manner {
         blocks.push(
             json!({"type": "list", "items": [{"id": "manner", "title": manner,
