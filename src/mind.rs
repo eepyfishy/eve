@@ -268,6 +268,59 @@ fn day_named(words: &str) -> Option<usize> {
     named.next().is_none().then_some(first)
 }
 
+/// The time they wrote with minutes, such as "23:55", when the model made another
+/// of it.
+fn as_written(at: &str, words: &str) -> String {
+    let words = words.to_lowercase();
+    let mut found = Vec::new();
+    for (place, _) in words.match_indices(':') {
+        let before = words[..place].rsplit(|c: char| !c.is_ascii_digit()).next();
+        let after = &words[place + 1..];
+        let minute = after
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .filter(|two| two.len() == 2);
+        let hour = before.and_then(|hour| hour.parse::<u32>().ok());
+        if let (Some(hour @ 0..24), Some(Ok(minute @ 0..60))) =
+            (hour, minute.map(str::parse::<u32>))
+        {
+            let half = after[2..].trim_start();
+            found.push((hour, minute, half.starts_with("pm"), half.starts_with("am")));
+        }
+    }
+    let [(hour, minute, pm, am)] = found[..] else {
+        return at.into();
+    };
+    let given = at
+        .split_once(':')
+        .and_then(|(hour, minute)| Some((hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?)));
+    // 3:15 may well be 15:15.
+    if given.is_some_and(|(h, m)| h % 12 == hour % 12 && m == minute) {
+        return at.into();
+    }
+    let hour = match (pm, am) {
+        (true, _) => hour % 12 + 12,
+        (_, true) => hour % 12,
+        _ => hour,
+    };
+    format!("{hour:02}:{minute:02}")
+}
+
+#[cfg(test)]
+#[test]
+fn a_written_time_stays() {
+    for (at, words, is) in [
+        ("00:00", "on 31 december at 23:55 open it", "23:55"),
+        ("15:15", "wednesday at 3:15 the meeting", "15:15"),
+        ("03:00", "at 3:15pm the meeting", "15:15"),
+        ("09:00", "between 9:15 and 9:45", "09:00"),
+        ("09:00", "tomorrow at 9", "09:00"),
+        ("", "at 8:30", "08:30"),
+    ] {
+        assert_eq!(as_written(at, words), is, "{words}");
+    }
+}
+
 /// "next tuesday" in the languages where a word says so.
 fn next_one(words: &str) -> bool {
     let words = words.to_lowercase();
@@ -427,7 +480,11 @@ impl Suggested {
             return When::after(zone, now, self.in_minutes);
         }
         When {
-            at: self.at.clone(),
+            at: if before {
+                self.at.clone()
+            } else {
+                as_written(&self.at, words)
+            },
             days: if once {
                 Vec::new()
             } else {
@@ -636,6 +693,8 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         "not sure of the exact",
         "not sure about the exact",
         "don't keep track of",
+        "search engine",
+        "have that specific date",
         "i can't suggest",
     ];
     let mut parts = words.split(|c: char| !c.is_alphanumeric());
@@ -676,6 +735,32 @@ pub fn gives_up(say: &str, words: &str) -> bool {
             .iter()
             .any(|no| say.starts_with(no));
     how || asked(&words) && !live && excuse.iter().any(|part| say.contains(part))
+}
+
+/// "Here is a draft for your email." and nothing after it.
+pub fn only_announces(say: &str) -> bool {
+    let say = say.trim().to_lowercase().replace('\u{2019}', "'");
+    let opens = ["here is ", "here's ", "sure, here", "okay, here"]
+        .iter()
+        .any(|open| say.starts_with(open));
+    let whole = [
+        "draft", "email", "letter", "poem", "story", "recipe", "list", "message",
+    ]
+    .iter()
+    .any(|it| say.contains(it));
+    let inside = say.trim_end_matches(['.', ':', '!']);
+    opens && whole && say.chars().count() < 90 && !inside.contains(['\n', ':', '.', '!', '"'])
+}
+
+#[cfg(test)]
+#[test]
+fn an_announcement_is_no_draft() {
+    assert!(only_announces(
+        "Here is a draft for your email to your boss."
+    ));
+    assert!(only_announces("Here's a short poem:"));
+    assert!(!only_announces("Here's a draft: Dear Tom, I am ill today."));
+    assert!(!only_announces("Here is why. It rained."));
 }
 
 /// Whether the answer is in other letters than their message.
@@ -1927,10 +2012,10 @@ fn notes(memory: &Memory) -> String {
             routine.when.words()
         ));
     }
-    if asked(words) && says(words, "eef") && !says(words, "eve") {
+    if says(words, "eef") && !says(words, "eve") {
         notes.push_str(
-            "They ask about eef, which is not you: eef is the free framework that joins their computers, \
-             called nodes, into one network they control. You are eve and run on it.\n",
+            "If they ask about eef, that is not you: eef is the free framework that joins their computers, \
+             called nodes, into one network they control. It runs on Windows only for now. You are eve and run on it.\n",
         );
     }
     if let Some(degrees) = crate::settings::degrees(words) {

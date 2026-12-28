@@ -1211,6 +1211,7 @@ impl Eve {
                     && (mind::gives_up(&thought.to_person, mind::newest(&memory))
                         || thought.leaves_out(&memory)
                         || thought.misses_time(&memory)
+                        || mind::only_announces(&thought.to_person)
                         || mind::other_letters(&thought.to_person, mind::newest(&memory))) =>
             {
                 let (key, history) = (thinking.key, thinking.history);
