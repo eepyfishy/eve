@@ -268,6 +268,27 @@ fn day_named(words: &str) -> Option<usize> {
     named.next().is_none().then_some(first)
 }
 
+/// "remind me on friday": the model takes midnight when they name no time.
+fn sensible(at: &str, words: &str) -> String {
+    let night = [
+        "night",
+        "nacht",
+        "noche",
+        "nuit",
+        "notte",
+        "noite",
+        "malam",
+        "夜",
+        "零時",
+        "คืน",
+    ];
+    let named = words.contains(char::is_numeric) || night.iter().any(|word| words.contains(word));
+    if named || !matches!(at.trim(), "00:00" | "0:00") {
+        return at.into();
+    }
+    "09:00".into()
+}
+
 /// The time they wrote with minutes, such as "23:55", when the model made another
 /// of it.
 fn as_written(at: &str, words: &str) -> String {
@@ -289,7 +310,7 @@ fn as_written(at: &str, words: &str) -> String {
         }
     }
     let [(hour, minute, pm, am)] = found[..] else {
-        return at.into();
+        return sensible(at, &words);
     };
     let given = at
         .split_once(':')
@@ -316,6 +337,9 @@ fn a_written_time_stays() {
         ("09:00", "between 9:15 and 9:45", "09:00"),
         ("09:00", "tomorrow at 9", "09:00"),
         ("", "at 8:30", "08:30"),
+        ("00:00", "remind me on friday to call", "09:00"),
+        ("00:00", "friday at midnight", "00:00"),
+        ("00:00", "at 12 am", "00:00"),
     ] {
         assert_eq!(as_written(at, words), is, "{words}");
     }
@@ -517,9 +541,10 @@ pub fn asked(words: &str) -> bool {
     const OPEN: [&str; 8] = [
         "what", "where", "who", "when", "why", "how", "which", "whose",
     ];
-    const HELP: [&str; 21] = [
+    const HELP: [&str; 29] = [
         "do", "does", "did", "is", "are", "am", "was", "were", "can", "could", "will", "would",
-        "should", "has", "have", "many", "much", "long", "old", "my", "your",
+        "should", "has", "have", "many", "much", "long", "old", "my", "your", "far", "big", "tall",
+        "fast", "deep", "hot", "high", "often",
     ];
     if words.contains(['?', '\u{ff1f}', '\u{61f}']) {
         return true;
@@ -541,6 +566,8 @@ fn a_question_needs_no_mark() {
     for (text, is) in [
         ("where do i work", true),
         ("whats my dogs name", true),
+        ("how far is the moon", true),
+        ("Is a baker", false),
         ("do i like mornings", true),
         ("so you know me?", true),
         ("i work at a bakery", false),
@@ -609,7 +636,8 @@ pub fn age(memory: &Memory, this: i64) -> Option<String> {
 /// at the end.
 pub fn hers(say: &str, words: &str) -> String {
     let emoji = |c: char| matches!(c as u32, 0x1f000..=0x1faff | 0x2600..=0x27bf | 0xfe0f | 0x200d);
-    let mut plain = say.trim().to_owned();
+    // Gemma's own slip.
+    let mut plain = say.trim().replace("I don'm not", "I'm not");
     if !words.to_lowercase().contains("emoji")
         && !words.chars().any(emoji)
         && plain.chars().any(emoji)
@@ -866,7 +894,10 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         && ["i can't", "i cannot", "i don't have"]
             .iter()
             .any(|no| say.starts_with(no));
-    how || asked(&words) && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
+    // "do fish sleep"
+    let first = words.split_whitespace().next().unwrap_or_default();
+    let asks = asked(&words) || ["is", "are", "was", "were", "do", "does", "did"].contains(&first);
+    how || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
 }
 
 /// "Here is a draft for your email." and nothing after it.
