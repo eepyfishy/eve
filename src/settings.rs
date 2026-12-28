@@ -461,6 +461,43 @@ pub fn speaks_of_listening(text: &str) -> bool {
         ])
 }
 
+/// Whether the answer may take a sum. A small model gets it right when it writes
+/// the steps down before it speaks.
+pub fn reckons(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let says = |names: &[&str]| names.iter().any(|name| low.contains(name));
+    if says(&["remind", "wake me", "alarm"]) || low.chars().count() > 300 {
+        return false;
+    }
+    low.contains(|c: char| c.is_ascii_digit())
+        || says(&[
+            "how much",
+            "how many",
+            "in total",
+            "altogether",
+            "is left",
+            "my change",
+            "per day",
+            "each of us",
+            "half of",
+            "double",
+            "twice",
+            "percent",
+            "wie viel",
+            "combien",
+            "cu\u{e1}nt",
+            "quant",
+        ])
+}
+
+#[test]
+fn knows_when_to_reckon() {
+    assert!(reckons("an apple costs 40 cents, how much are 12"));
+    assert!(reckons("how much is left"));
+    assert!(!reckons("remind me at 9 to run"));
+    assert!(!reckons("how are you"));
+}
+
 /// "how many r in strawberry": a model sees parts of words, not letters.
 pub fn letters_in(words: &str) -> Option<String> {
     let low = words

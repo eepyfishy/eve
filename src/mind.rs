@@ -698,43 +698,66 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         "i can't suggest",
     ];
     let mut parts = words.split(|c: char| !c.is_alphanumeric());
-    let live = parts.any(|word| {
-        [
-            "weather",
-            "news",
-            "price",
-            "cost",
-            "score",
-            "today",
-            "tonight",
-            "tomorrow",
-            "yesterday",
-            "now",
-            "latest",
-            "current",
-            "currently",
-            "stock",
-            "bitcoin",
-            "open",
-            "my",
-            "me",
-            "i",
-            "last",
-            "won",
-            "win",
-            "forecast",
-            "rain",
-            "traffic",
-            "you",
-            "your",
-        ]
-        .contains(&word)
+    // Who won in 1998 is no news.
+    let past = parts.clone().filter(|part| part.len() == 4).any(|part| {
+        part.parse()
+            .is_ok_and(|year: u16| (1000..2020).contains(&year))
     });
+    let live = !past
+        && parts.any(|word| {
+            [
+                "weather",
+                "news",
+                "price",
+                "cost",
+                "score",
+                "today",
+                "tonight",
+                "tomorrow",
+                "yesterday",
+                "now",
+                "latest",
+                "current",
+                "currently",
+                "stock",
+                "bitcoin",
+                "open",
+                "my",
+                "me",
+                "i",
+                "last",
+                "won",
+                "win",
+                "forecast",
+                "rain",
+                "traffic",
+                "you",
+                "your",
+            ]
+            .contains(&word)
+        });
+    // "I'm not sure about that. I can tell you about something else, though."
+    let turns = (say.starts_with("i don't ") || say.starts_with("i'm not sure"))
+        && say.contains("i can tell you about");
+    // "I don't have specific records on that."
+    let bare = (say.starts_with("i don't have ") || say.starts_with("i don't know the "))
+        && [
+            "record",
+            "information",
+            "data",
+            "date",
+            "detail",
+            "access",
+            "exact",
+            "specific",
+        ]
+        .iter()
+        .any(|what| say.contains(what));
     let how = crate::settings::asks_how(&words)
         && ["i can't", "i cannot", "i don't have"]
             .iter()
             .any(|no| say.starts_with(no));
-    how || asked(&words) && !live && excuse.iter().any(|part| say.contains(part))
+    how || asked(&words) && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
 }
 
 /// "Here is a draft for your email." and nothing after it.
@@ -778,6 +801,10 @@ fn what_anyone_knows_is_asked_again() {
     assert!(gives_up(no, "when did world war 2 end"));
     assert!(!gives_up(no, "whats the weather today"));
     assert!(!gives_up("It ended in 1945.", "when did world war 2 end"));
+    assert!(gives_up(
+        "I don't have specific records on that. I can tell you about the war.",
+        "who was us president at the end"
+    ));
     let kind = "I don't have that kind of specific population data.";
     assert!(gives_up(kind, "how many people live in that city"));
     assert!(!gives_up(kind, "how many people live in my house"));
@@ -1245,7 +1272,9 @@ impl Thought {
             let names = hers
                 .is_some_and(|it| it.contains("name") || it.contains(&her) || it.contains("eve"));
             // The example in what she is told.
-            let fox = fact == "About eve: is a fox" && !words.to_lowercase().contains("fox");
+            let low = words.to_lowercase();
+            let fox = fact == "About eve: is a fox" && !low.contains("fox")
+                || fact.contains("keeps a lighthouse") && !low.contains("lighthouse");
             !names && !fox && !(named && fact.to_lowercase().contains(&her))
         });
         facts.retain(|fact| !copied(fact, words) && !asked(fact) && !secret(fact));
@@ -1666,6 +1695,12 @@ fn schema(memory: &Memory, can: &[Can]) -> Value {
                     "say": text, "title": text}}},
             "stop_routines": names('R', memory.routines.len()),
             "to_person": text}});
+    if crate::settings::reckons(newest(memory)) {
+        schema["properties"]["sum"] = json!({"type": "string", "maxLength": 200});
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("sum"));
+        }
+    }
     if can.is_empty() {
         return schema;
     }
@@ -2000,6 +2035,13 @@ fn notes(memory: &Memory) -> String {
              asked whether you do; asks has talk and nothing is to be done.\n",
         );
     }
+    if crate::settings::reckons(words) {
+        notes.push_str(
+            "- sum: when your answer takes a sum, write it here first with every figure and unit from the \
+             talk, step by step, such as \"3 * 25 cents = 75 cents; 2.00 - 0.75 = 1.25\", and then say its \
+             result in figures. Otherwise leave it empty.\n",
+        );
+    }
     if let Some(count) = crate::settings::letters_in(words) {
         notes.push_str(&format!("{count}. Say so.\n"));
     }
@@ -2089,9 +2131,9 @@ You: {\"asks\":[\"stop_routine\",\"remind_repeatedly\"],\"forget\":[],\"myself\"
 \"routines\":[{\"at\":\"19:00\",\"in_minutes\":0,\"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\
 \"sat\",\"sun\"],\"say\":\"Time to walk the dog.\",\"title\":\"Walk the dog\"}],\"stop_routines\":[\"R1\"],\
 \"to_person\":\"Every day at 19:00 instead of 18:00, right?\"}
-They: your favourite colour is green, I decided
-You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[\"favourite colour is green\"],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
-\"to_person\":\"Green it is. A long moss-green coat, I think.\"}
+They: from now on you keep a lighthouse and wear a red scarf
+You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[\"keeps a lighthouse and wears a red scarf\"],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
+\"to_person\":\"A lighthouse suits me. The scarf stays on, it is windy up there.\"}
 They: I hate mornings, by the way
 You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[\"Hates mornings\"],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"Noted, no early plans from me.\"}";
@@ -2463,6 +2505,21 @@ pub fn question(
         .collect::<Vec<_>>();
     json!({"messages": messages, "max_tokens": ANSWER_TOKENS, "thinking": false,
         "waited_for": true, "schema": schema(memory, can)})
+}
+
+/// For the second try, after she said that she has no data on something. It
+/// stands beside the question: far above it, a small model overlooks it.
+pub fn say_what_you_know(question: &mut Value) {
+    let newest = question["messages"]
+        .as_array_mut()
+        .and_then(|all| all.last_mut());
+    if let Some(Value::String(words)) = newest.and_then(|last| last.get_mut("content")) {
+        words.push_str(
+            "\n(Note from eef, not from them: this is common knowledge that you learned from books. Answer it \
+             now in one or two sentences with the name, the year or the number, roughly if you are not sure. \
+             Do not say that you lack data and do not offer another topic.)",
+        );
+    }
 }
 
 const HEAR: &str = "\

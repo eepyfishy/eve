@@ -91,6 +91,8 @@ enum Again {
     Same,
     /// Without anything to do, only to talk.
     NoTasks,
+    /// The same, after she said that she has no data on what anyone knows.
+    Knows,
 }
 
 /// Whether her words have what is free, and not only how large the drive is.
@@ -1027,11 +1029,12 @@ impl Eve {
         history: usize,
         again: Again,
     ) -> Result<(), String> {
+        let talks = matches!(again, Again::NoTasks | Again::Knows);
         let now = clock::words(&*self.zone, (self.clock)());
         let left = clock::to_new_year(&*self.zone, (self.clock)());
         let now = format!("{now}, and New Year's Day is in {left} days");
         let nodes = self.watch.words((self.clock)());
-        let mut can = if self.uses.contains("jobs") && again != Again::NoTasks {
+        let mut can = if self.uses.contains("jobs") && !talks {
             // Not knowing it only means that she cannot offer it now.
             let open = eef.call("job.commands", json!({})).unwrap_or_default();
             tasks::open(&open, &nodes, &self.node)
@@ -1046,12 +1049,12 @@ impl Eve {
                 can.tasks.retain(|task| task.sense().is_none());
             }
             can.retain(|can| !can.tasks.is_empty());
-        } else if self.uses.contains("settings") && again != Again::NoTasks {
+        } else if self.uses.contains("settings") && !talks {
             let settings = eef.call("settings.show", json!({})).unwrap_or_default();
             tasks::with_changes(&mut can, &settings, &nodes, &self.node);
             permissions = settings::now(&settings);
         }
-        let question = mind::question(
+        let mut question = mind::question(
             memory,
             &nodes,
             &can,
@@ -1061,6 +1064,9 @@ impl Eve {
             history,
             &*self.zone,
         );
+        if again == Again::Knows {
+            mind::say_what_you_know(&mut question);
+        }
         let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
             id,
@@ -1215,7 +1221,9 @@ impl Eve {
                         || mind::other_letters(&thought.to_person, mind::newest(&memory))) =>
             {
                 let (key, history) = (thinking.key, thinking.history);
-                self.begin(eef, &memory, key, history, Again::NoTasks)
+                let knows = mind::gives_up(&thought.to_person, mind::newest(&memory));
+                let again = if knows { Again::Knows } else { Again::NoTasks };
+                self.begin(eef, &memory, key, history, again)
             }
             Ok(thought) => {
                 self.trouble = None;
