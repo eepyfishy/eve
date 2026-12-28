@@ -418,6 +418,153 @@ pub fn nearly_full(text: &str) -> bool {
     speaks_of_room(text) && has(&split(text), "full")
 }
 
+/// Whether it is about a list she keeps for them, such as for shopping.
+pub fn speaks_of_list(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    let theirs = [
+        "einkaufsliste",
+        "lista de",
+        "liste de courses",
+        "lista della",
+    ];
+    let text = text.to_lowercase();
+    theirs.iter().any(|word| text.contains(word))
+        || any(&[
+            "shopping list",
+            "to do list",
+            "todo list",
+            "grocery list",
+            "todo",
+        ])
+        || any(&["my list", "the list", "a list", "list"])
+            && any(&["my", "add", "put", "take", "remove", "on", "off"])
+}
+
+/// Whether they wonder what she hears or sees by herself.
+pub fn speaks_of_listening(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&["you", "u", "eve", "she"])
+        && any(&[
+            "listening",
+            "listen",
+            "hearing",
+            "hear me",
+            "hear us",
+            "spying",
+            "spy",
+            "recording",
+            "watching me",
+            "watch me",
+            "always on",
+        ])
+}
+
+/// "how many r in strawberry": a model sees parts of words, not letters.
+pub fn letters_in(words: &str) -> Option<String> {
+    let low = words
+        .to_lowercase()
+        .replace("'s", "")
+        .replace("\u{2019}s", "");
+    let (_, rest) = low.split_once("how many ")?;
+    let mut parts = rest
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty() && !["letter", "letters", "the"].contains(part));
+    let mut signs = parts.next()?.chars();
+    let letter = signs.next().filter(|c| c.is_alphabetic())?;
+    // "rs" is more than one r.
+    if signs.next().is_some_and(|next| next != 's') || signs.next().is_some() {
+        return None;
+    }
+    let mut parts = parts.skip_while(|part| ["are", "is", "there"].contains(part));
+    if parts.next()? != "in" {
+        return None;
+    }
+    let mut parts = parts.skip_while(|part| *part == "word");
+    let (word, after) = (parts.next()?, parts.next());
+    let count = word.chars().filter(|c| *c == letter).count();
+    (after.is_none() && word.chars().count() > 2)
+        .then(|| format!("The letter {letter} is in the word {word} exactly {count} times"))
+}
+
+#[test]
+fn counts_letters() {
+    let count = |words: &str| letters_in(words).unwrap_or_default();
+    let three = "The letter r is in the word strawberry exactly 3 times";
+    assert_eq!(count("how many r in strawberry"), three);
+    assert_eq!(
+        count("How many r's are there in the word strawberry?"),
+        three
+    );
+    assert_eq!(count("how many rs are in strawberry"), three);
+    assert_eq!(count("how many people live in berlin"), "");
+    assert_eq!(count("how many grams in a kilo"), "");
+    assert_eq!(count("how many are in my group"), "");
+}
+
+/// A temperature they name, in both scales. Small models get these wrong.
+pub fn degrees(text: &str) -> Option<String> {
+    let text = text.to_lowercase().replace(',', ".");
+    let about = ["fahrenheit", "celsius", "degrees", "°", "temp"];
+    let words = text.replace('°', " ");
+    let words = words.split_whitespace().collect::<Vec<_>>();
+    let letter =
+        |word: &str, scale: char| word.trim_end_matches(['?', '.', '!']) == scale.to_string();
+    if !about.iter().any(|word| text.contains(word)) {
+        return None;
+    }
+    let mut found = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let word = word.trim_end_matches(['?', '!']);
+        let digits = word.trim_end_matches(['f', 'c']);
+        let Ok(number) = digits.trim_end_matches('.').parse::<f64>() else {
+            continue;
+        };
+        if !number.is_finite() || number.abs() > 1e6 {
+            continue;
+        }
+        let after = words[at + 1..].iter().find(|w| !w.starts_with("deg"));
+        let after = after.copied().unwrap_or_default();
+        let is = |scale: char, name: &str| {
+            word[digits.len()..].starts_with(scale)
+                || letter(after, scale)
+                || after.starts_with(name)
+        };
+        let round = |n: f64| (n * 10.0).round() / 10.0;
+        if is('f', "fahrenheit") {
+            found.push(format!(
+                "{number} °F is {} °C",
+                round((number - 32.0) / 1.8)
+            ));
+        } else if is('c', "celsius") {
+            found.push(format!("{number} °C is {} °F", round(number * 1.8 + 32.0)));
+        }
+    }
+    (!found.is_empty()).then(|| found.join("; "))
+}
+
+#[cfg(test)]
+#[test]
+fn lists_ears_and_degrees() {
+    assert!(speaks_of_list("put milk and eggs on my shopping list"));
+    assert!(speaks_of_list("take bread off the list"));
+    assert!(!speaks_of_list("i listened to music"));
+    assert!(speaks_of_listening("are you listening to my microphone"));
+    assert!(speaks_of_listening("can you hear me right now?"));
+    assert!(!speaks_of_listening("i was listening to music"));
+    let is = |text: &str| degrees(text).unwrap_or_default();
+    assert_eq!(is("what is 100 f in celsius"), "100 °F is 37.8 °C");
+    assert_eq!(
+        is("whats 20 degrees celsius in fahrenheit?"),
+        "20 °C is 68 °F"
+    );
+    assert_eq!(is("how warm is 451°F"), "451 °F is 232.8 °C");
+    assert_eq!(is("-40c in fahrenheit"), "-40 °C is -40 °F");
+    assert_eq!(degrees("i have 3 cats and 5 dogs"), None);
+    assert_eq!(degrees("its 30 degrees outside"), None);
+}
+
 /// Whether it is about eef itself, or adding a computer to it.
 pub fn speaks_of_eef(text: &str) -> bool {
     let words = split(text);

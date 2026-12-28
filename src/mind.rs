@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// How much of the thread goes along, in bytes.
-pub const HISTORY: usize = 6000;
+pub const HISTORY: usize = 24000;
 const FACTS: usize = 60;
 /// Things that are over which go along.
 const PAST: usize = 10;
@@ -185,11 +185,10 @@ fn a_span_that_is_written_out_is_not_guessed() {
     }
 }
 
-/// "remind me at 6pm to cook" or "on friday at 5", without a word that it
-/// comes back.
-fn only_at(words: &str) -> bool {
+/// A word that it comes back, such as "every".
+fn comes_back(words: &str) -> bool {
     let words = words.to_lowercase();
-    let each = words.split(|c: char| !c.is_alphanumeric()).any(|word| {
+    words.split(|c: char| !c.is_alphanumeric()).any(|word| {
         [
             "every",
             "each",
@@ -226,8 +225,14 @@ fn only_at(words: &str) -> bool {
         ]
         .contains(&word)
             || word.ends_with("days")
-    });
-    !each
+    })
+}
+
+/// "remind me at 6pm to cook" or "on friday at 5", without a word that it
+/// comes back.
+fn only_at(words: &str) -> bool {
+    let words = words.to_lowercase();
+    !comes_back(&words)
         && (words.contains("remind me at ")
             || words.contains("wake me") && words.contains(" at ")
             || day_named(&words).is_some())
@@ -263,11 +268,116 @@ fn day_named(words: &str) -> Option<usize> {
     named.next().is_none().then_some(first)
 }
 
+/// "next tuesday" in the languages where a word says so.
+fn next_one(words: &str) -> bool {
+    let words = words.to_lowercase();
+    [
+        "next ",
+        "n\u{e4}chste",
+        "prochain",
+        "pr\u{f3}xim",
+        "prossim",
+    ]
+    .iter()
+    .any(|next| words.contains(next))
+}
+
+/// How many days on "tomorrow" is, or the day after it, in the languages people
+/// wrote to her in. None when it comes back, such as every morning.
+fn days_on(words: &str) -> Option<i64> {
+    let words = words.to_lowercase();
+    let back = [
+        "\u{6bcf}",
+        "\u{6bce}",
+        "\u{e17}\u{e38}\u{e01}",
+        "\u{43a}\u{430}\u{436}\u{434}",
+        "\u{b9e4}",
+        "codziennie",
+    ];
+    if comes_back(&words) || back.iter().any(|every| words.contains(every)) {
+        return None;
+    }
+    let says = |names: &[&str]| names.iter().any(|name| words.contains(name));
+    if says(&[
+        "day after tomorrow",
+        "\u{fc}bermorgen",
+        "apr\u{e8}s-demain",
+        "pasado ma\u{f1}ana",
+        "depois de amanh\u{e3}",
+        "dopodomani",
+        "pojutrze",
+        "\u{43f}\u{43e}\u{441}\u{43b}\u{435}\u{437}\u{430}\u{432}\u{442}\u{440}\u{430}",
+        "\u{540e}\u{5929}",
+        "\u{660e}\u{5f8c}\u{65e5}",
+        "\u{e21}\u{e30}\u{e23}\u{e37}\u{e19}",
+    ]) {
+        return Some(2);
+    }
+    // Words that also mean the morning: "heute morgen", "a las 9 de la mañana".
+    let morning = says(&["heute", "la ma\u{f1}ana", "am morgen", "guten morgen"]);
+    let word = words.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        [
+            "tomorrow",
+            "tmrw",
+            "tmr",
+            "demain",
+            "domani",
+            "amanh\u{e3}",
+            "jutro",
+            "besok",
+            "yar\u{131}n",
+        ]
+        .contains(&word)
+            || !morning && ["morgen", "ma\u{f1}ana"].contains(&word)
+    });
+    let sign = says(&[
+        "\u{e1e}\u{e23}\u{e38}\u{e48}\u{e07}\u{e19}\u{e35}\u{e49}",
+        "\u{660e}\u{5929}",
+        "\u{660e}\u{65e5}",
+        "\u{b0b4}\u{c77c}",
+        "\u{437}\u{430}\u{432}\u{442}\u{440}\u{430}",
+    ]);
+    (word || sign).then_some(1)
+}
+
+#[cfg(test)]
+#[test]
+fn tomorrow_is_one_day_on() {
+    for (words, days) in [
+        ("remind me tomorrow at 9 to call mom", Some(1)),
+        ("เตือนฉันพรุ่งนี้ 9 โมงเช้าให้กินยา", Some(1)),
+        ("明天早上9点提醒我开会", Some(1)),
+        ("明日の朝8時に薬", Some(1)),
+        ("recuérdame mañana a las 7 ir al gym", Some(1)),
+        ("recuérdame el lunes a las 9 de la mañana", None),
+        ("erinnere mich morgen um 9", Some(1)),
+        ("erinnere mich übermorgen um 9", Some(2)),
+        ("erinnere mich jeden morgen um 9", None),
+        ("remind me every day from tomorrow", None),
+        ("每天早上9点提醒我", None),
+        ("remind me at 9", None),
+    ] {
+        assert_eq!(days_on(words), days, "{words}");
+    }
+    assert!(next_one("remind me next tuesday") && !next_one("on tuesday"));
+}
+
 impl Suggested {
     /// Small models count the days to a weekday badly.
     fn date(&self, zone: &dyn Zone, now: i64, words: &str) -> String {
+        const DAY: i64 = 24 * 60 * 60_000;
+        if let Some(days) = days_on(words) {
+            return crate::clock::day(zone, now + days * DAY);
+        }
         match day_named(words) {
-            Some(day) => crate::clock::on_weekday(zone, now, &self.on_date, day),
+            Some(day) => {
+                let date = crate::clock::on_weekday(zone, now, &self.on_date, day);
+                // Said on a Tuesday, "next tuesday" is not today.
+                if date == crate::clock::day(zone, now) && next_one(words) {
+                    return crate::clock::day(zone, now + 7 * DAY);
+                }
+                date
+            }
             // In December, "january 15" is the next one.
             None if !words.contains("202") => crate::clock::to_come(zone, now, &self.on_date),
             None => self.on_date.clone(),
@@ -308,7 +418,9 @@ impl Suggested {
             return When::after(zone, now, minutes);
         }
         // "at 6 to cook" is not every day, though a small model may fill that in.
-        let once = once || matches!(self.on_days.len(), 1 | 7) && only_at(words);
+        let once = once
+            || days_on(words).is_some()
+            || matches!(self.on_days.len(), 1 | 7) && only_at(words);
         // "an hour before" counts from something else than now.
         let before = before_it(words) && self.at != "00:00" && !self.at.is_empty();
         if once && self.in_minutes > 0 && !before && !self.names_a_time(words) {
@@ -519,6 +631,12 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         "that specific piece of information",
         "don't have information on",
         "don't have access to information",
+        "don't have that kind of specific",
+        "don't have that kind of information",
+        "not sure of the exact",
+        "not sure about the exact",
+        "don't keep track of",
+        "i can't suggest",
     ];
     let mut parts = words.split(|c: char| !c.is_alphanumeric());
     let live = parts.any(|word| {
@@ -575,6 +693,9 @@ fn what_anyone_knows_is_asked_again() {
     assert!(gives_up(no, "when did world war 2 end"));
     assert!(!gives_up(no, "whats the weather today"));
     assert!(!gives_up("It ended in 1945.", "when did world war 2 end"));
+    let kind = "I don't have that kind of specific population data.";
+    assert!(gives_up(kind, "how many people live in that city"));
+    assert!(!gives_up(kind, "how many people live in my house"));
     assert!(other_letters("Je ne sais pas.", "今日は何曜日?"));
     assert!(!other_letters("今日は月曜日。", "今日は何曜日?"));
     assert_eq!(
@@ -619,6 +740,10 @@ pub fn needs_a_doctor(text: &str) -> bool {
         "overdose",
         "bleeding a lot",
         "wont stop bleeding",
+        "hit my head",
+        "passed out",
+        "swallowed bleach",
+        "poisoned",
     ]
     .iter()
     .any(|words| text.contains(words))
@@ -987,6 +1112,22 @@ impl Thought {
         self.asks.is_empty() || self.asks.contains(&what)
     }
 
+    /// It wrote down a reminder and called it something to remember: whether that
+    /// is once, or None. Kept as a fact it would never come.
+    fn misfiled(&self, memory: &Memory) -> Option<bool> {
+        let first = self.routines.first()?;
+        let words = newest(memory).to_lowercase();
+        let remind = self.asks.contains(&Asks::RemindOnce)
+            || self.asks.contains(&Asks::RemindRepeatedly)
+            || !self.asks.contains(&Asks::Remember);
+        let means = asked(&self.to_person)
+            || ["remind", "let me forget"]
+                .iter()
+                .any(|it| words.contains(it));
+        (!remind && means && !asked(&words))
+            .then(|| days_on(&words).is_some() || !first.on_date.is_empty() || first.in_minutes > 0)
+    }
+
     /// Whether this may be about what they told. Small models note something
     /// and still call it talk; only in answer to a question that is a copy or
     /// a guess.
@@ -1000,7 +1141,7 @@ impl Thought {
     pub fn facts(&self, memory: &Memory) -> Vec<String> {
         let words = newest(memory);
         let mut facts = Vec::new();
-        if self.tells(memory) {
+        if self.tells(memory) && self.misfiled(memory).is_none() {
             facts.extend(self.remember.iter().map(|text| text.trim().to_owned()));
         }
         // Small models call this by any name, also forgetting.
@@ -1023,7 +1164,32 @@ impl Thought {
             !names && !fox && !(named && fact.to_lowercase().contains(&her))
         });
         facts.retain(|fact| !copied(fact, words) && !asked(fact) && !secret(fact));
+        facts.retain(|fact| !fact.trim_end().ends_with(ON_A_LIST.trim_end()));
+        // She says that it is on the list, so it has to be.
+        // Their own words say which one better than a small model does.
+        let put = put_on_list(words);
+        if !put.is_empty() {
+            facts.retain(|fact| on_a_list(fact).is_none());
+            facts.extend(put);
+        }
         facts
+    }
+
+    /// Whether she says that something is on a list now, and wrote nothing there.
+    pub fn leaves_out(&self, memory: &Memory) -> bool {
+        let words = newest(memory);
+        crate::settings::speaks_of_list(words)
+            && self.asks.contains(&Asks::Remember)
+            && !asked(words)
+            && [&self.forget, &self.no_longer]
+                .iter()
+                .all(|names| names.is_empty())
+            && self.facts(memory).is_empty()
+    }
+
+    /// It took another time for a no.
+    pub fn misses_time(&self, memory: &Memory) -> bool {
+        self.asks == [Asks::StopRoutine] && another_time(memory).is_some()
     }
 
     /// The steps they asked for, when the model put them in a notice instead.
@@ -1055,11 +1221,16 @@ impl Thought {
 
     /// What their newest message says is not so any more.
     pub fn over<'a>(&self, memory: &'a Memory, listed: &[String]) -> Vec<&'a Kept<Fact>> {
+        // A thing on a list goes without a question, whatever the model calls it.
+        let both = [&self.forget[..], &self.no_longer].concat();
+        let mut over = meant(memory, listed, &both);
+        over.retain(|fact| on_a_list(&fact.is.text).is_some() && !asked(newest(memory)));
         // Something they asked to forget is not kept as the past.
-        if !self.tells(memory) || self.asks.contains(&Asks::Forget) {
-            return vec![];
+        if self.tells(memory) && !self.asks.contains(&Asks::Forget) {
+            let more = meant(memory, listed, &self.no_longer);
+            over.extend(more.into_iter().filter(|f| on_a_list(&f.is.text).is_none()));
         }
-        meant(memory, listed, &self.no_longer)
+        over
     }
 
     /// "no make it 10": a small model stops the one that waits for a yes, though
@@ -1162,6 +1333,7 @@ impl Thought {
     ) -> Vec<Wish> {
         let wanted = |what, list: usize| if self.wants(what) { list } else { 0 };
         let words = newest(memory);
+        let misfiled = self.misfiled(memory);
         let routines = self
             .routines
             .iter()
@@ -1169,6 +1341,7 @@ impl Thought {
                 if self.wants(Asks::RemindOnce)
                     || self.wants(Asks::RemindRepeatedly)
                     || self.moves_one(memory)
+                    || misfiled.is_some()
                 {
                     self.routines.len()
                 } else {
@@ -1188,8 +1361,8 @@ impl Thought {
                     when: r.when(
                         zone,
                         now,
-                        self.wants(Asks::RemindOnce),
-                        self.wants(Asks::RemindRepeatedly),
+                        misfiled.unwrap_or(self.wants(Asks::RemindOnce)),
+                        misfiled.map_or(self.wants(Asks::RemindRepeatedly), |once| !once),
                         words,
                     ),
                 },
@@ -1197,6 +1370,7 @@ impl Thought {
         let forget = &self.forget[..wanted(Asks::Forget, self.forget.len())];
         let facts = meant(memory, listed, forget)
             .into_iter()
+            .filter(|fact| on_a_list(&fact.is.text).is_none())
             .map(|fact| Wish::ForgetFact {
                 note: fact.note.clone(),
                 text: fact.is.text.clone(),
@@ -1615,6 +1789,156 @@ fn manner(memory: &Memory) -> String {
     )
 }
 
+/// What marks one thing on a list among what she knows.
+const ON_A_LIST: &str = " list: ";
+
+/// The name of the list and the thing, when it is something on a list.
+fn on_a_list(fact: &str) -> Option<(String, &str)> {
+    let (name, thing) = fact.split_once(ON_A_LIST)?;
+    let short = !name.is_empty() && name.len() <= 40 && !thing.trim().is_empty();
+    short.then(|| (name.to_lowercase(), thing.trim()))
+}
+
+/// What "add tea and rice to my shopping list" puts on which list.
+fn put_on_list(words: &str) -> Vec<String> {
+    let words = words.trim().trim_end_matches(['.', '!', '?']);
+    let lower = words.to_lowercase();
+    // The same places in both only when no letter changes its length.
+    if lower.len() != words.len() || !lower.ends_with(" list") {
+        return vec![];
+    }
+    let start = ["please ", "can you ", "could you ", "pls ", "eve ", "eve, "];
+    let mut from = 0;
+    while let Some(word) = start.iter().find(|word| lower[from..].starts_with(**word)) {
+        from += word.len();
+    }
+    let Some(verb) = ["add ", "put "]
+        .iter()
+        .find(|verb| lower[from..].starts_with(**verb))
+    else {
+        return vec![];
+    };
+    from += verb.len();
+    let to = [
+        " to my ", " on my ", " to the ", " on the ", " to our ", " on our ",
+    ];
+    let places = to
+        .iter()
+        .filter_map(|to| Some((lower.rfind(to)?, to.len())));
+    let Some((end, long)) = places.max().filter(|(end, _)| *end > from) else {
+        return vec![];
+    };
+    let mut name = lower[end + long..].to_owned();
+    if let Some(first) = name.get(..1).map(str::to_uppercase) {
+        name.replace_range(..1, &first);
+    }
+    let things = words[from..end].replace(" and ", ",");
+    let things = things.split(',').map(str::trim).filter(|t| !t.is_empty());
+    things.map(|thing| format!("{name}: {thing}")).collect()
+}
+
+fn lists(memory: &Memory) -> std::collections::BTreeMap<String, Vec<&str>> {
+    let mut lists = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (name, thing) in memory.facts.iter().filter_map(|f| on_a_list(&f.is.text)) {
+        lists.entry(name).or_default().push(thing);
+    }
+    lists
+}
+
+#[cfg(test)]
+#[test]
+fn what_goes_on_which_list() {
+    let put = |words: &str| put_on_list(words).join("; ");
+    assert_eq!(
+        put("add batteries to my shopping list"),
+        "Shopping list: batteries"
+    );
+    assert_eq!(
+        put("Please put Tea, rice and soap on the shopping list!"),
+        "Shopping list: Tea; Shopping list: rice; Shopping list: soap"
+    );
+    assert_eq!(
+        put("add call the bank to my to do list"),
+        "To do list: call the bank"
+    );
+    assert_eq!(put("whats on my shopping list"), "");
+    assert_eq!(put("i put milk in my tea"), "");
+    assert_eq!(put("add to my list"), "");
+}
+
+fn says(words: &str, one: &str) -> bool {
+    let mut each = words.split(|c: char| !c.is_alphanumeric());
+    each.any(|word| word.eq_ignore_ascii_case(one))
+}
+
+/// The routine that waits for their yes, when their newest message names
+/// another time instead of saying yes or no: "no make it 10".
+fn another_time(memory: &Memory) -> Option<&Routine> {
+    let words = newest(memory);
+    if words.chars().count() > 60 || !words.contains(char::is_numeric) {
+        return None;
+    }
+    memory.wishes.iter().rev().find_map(|kept| match &kept.is {
+        Wish::Routine { routine } => Some(routine),
+        _ => None,
+    })
+}
+
+/// Notes for this message only. Told every time they would take room and make a
+/// small model think of them out of place.
+fn notes(memory: &Memory) -> String {
+    let words = newest(memory);
+    let mut notes = String::new();
+    let lists = lists(memory);
+    if crate::settings::speaks_of_list(words) || !lists.is_empty() {
+        notes.push_str(
+            "You do keep lists for them, such as for shopping or to do. Each thing on a list is one thing you \
+             remember, written as the name of the list, \" list: \" and the thing. When they tell you to put \
+             things on a list, asks has remember and remember has one such entry for each, such as \
+             \"Shopping list: (thing)\", and to_person says that they are on it. When they have got or done one, or \
+             take it off, asks has remember and no_longer has its name, such as F3; it needs no question. ",
+        );
+        for (name, things) in &lists {
+            notes.push_str(&format!("On the {name} list now: {}. ", things.join(", ")));
+        }
+        notes.push_str(if lists.is_empty() {
+            "Every list is empty now.\n"
+        } else {
+            "Nothing else is on any list.\n"
+        });
+    }
+    if crate::settings::speaks_of_listening(words) {
+        notes.push_str(
+            "No, you are not listening or watching now, and you do not do it on your own. You hear them \
+             only for some seconds after they ask you to listen, and see something only when they ask you \
+             to look. That a permission is on only means that you may when they ask. Start with no if they \
+             asked whether you do; asks has talk and nothing is to be done.\n",
+        );
+    }
+    if let Some(count) = crate::settings::letters_in(words) {
+        notes.push_str(&format!("{count}. Say so.\n"));
+    }
+    if let Some(routine) = another_time(memory) {
+        notes.push_str(&format!(
+            "You just asked them whether to set \"{}\" ({}) and they have not said yes. If they now name \
+             another time, that is no stop: asks has remind_once or remind_repeatedly as before, routines \
+             has that one alone with the new time, and to_person asks whether the new time is right.\n",
+            routine.title,
+            routine.when.words()
+        ));
+    }
+    if asked(words) && says(words, "eef") && !says(words, "eve") {
+        notes.push_str(
+            "They ask about eef, which is not you: eef is the free framework that joins their computers, \
+             called nodes, into one network they control. You are eve and run on it.\n",
+        );
+    }
+    if let Some(degrees) = crate::settings::degrees(words) {
+        notes.push_str(&format!("{degrees}. Use these figures.\n"));
+    }
+    notes
+}
+
 const HOW: &str = "\
 Answer in JSON on one line. First what they want you to do, then what you say. A part with nothing \
 to do is an empty list. Only what you fill in happens; words alone do nothing. The parts:
@@ -1946,8 +2270,9 @@ pub fn question(
          time. {limits} Never say that you did.\n\n\
          You can be in group chats too, which are other channels on your page. They are kept apart: \
          here you do not know what is said there, and there you never say what is said here.\n\n\
-         {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}{room}{danger}{eef}It is now {now}. When they \
+         {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}{room}{danger}{eef}{notes}It is now {now}. When they \
          mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.{sent}\n\n{who}{manner}{reminded}\n\n{tongue}",
+        notes = notes(memory),
         her = memory.her(),
         who = who(memory.her()),
         called = called(memory),

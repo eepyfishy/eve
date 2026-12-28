@@ -1375,6 +1375,22 @@ fn a_yes_in_the_conversation_counts_like_the_button() {
     assert!(here.page().contains("That time is over already."));
     assert_eq!(shared.borrow().wakes.len(), 1);
 
+    // Another time is no plain no: she thinks once more instead of dropping it.
+    let run = |minutes: u32| {
+        json!({"to_person": "Then, right?", "asks": ["remind_once"], "routines": [{
+            "at": "", "on_days": [], "on_date": "", "in_minutes": minutes,
+            "say": "Time to run.", "title": "Run"}]})
+    };
+    here.press("say", "remind me in 9 minutes to run");
+    here.answer(run(9));
+    let questions = here.node.asked.len();
+    here.press("say", "no make it 10");
+    here.answer(json!({"to_person": "Stop it?", "asks": ["stop_routine"]}));
+    assert_eq!(here.node.asked.len(), questions + 2, "asked once more");
+    here.answer(run(10));
+    here.press("say", "yes");
+    assert_eq!(shared.borrow().wakes.len(), 2);
+
     // Without a question of hers it is only a word.
     let questions = here.node.asked.len();
     here.press("say", "yes");
