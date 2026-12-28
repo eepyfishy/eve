@@ -27,7 +27,7 @@ fn main() {
     if let Err(why) = eve.start(&mut line) {
         eve.failed(&mut line, &why);
     }
-    while let Some(happened) = line.next() {
+    while let Some(happened) = line.next(eve.waits()) {
         if let Err(why) = eve.hear(&mut line, &happened) {
             eve.failed(&mut line, &why);
         }

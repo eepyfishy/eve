@@ -138,7 +138,50 @@ pub fn speaks_of_use(text: &str) -> bool {
 pub fn deletes(text: &str) -> bool {
     let words = split(text);
     let verbs = ["delete", "remove", "erase", "del", "trash"];
-    orders(text, &words, &verbs)
+    orders(text, &words, &verbs) || deletes_in(text).is_some()
+}
+
+/// To delete, a file, and that she can't, in other languages.
+const DELETES: [(&[&str], &[&str], &str); 5] = [
+    (
+        &["ลบ"],
+        &["ไฟล์", "โฟลเดอร์", "download", "ดาวน์โหลด", "desktop", "รูป"],
+        "ฉันลบอะไรในคอมของคุณไม่ได้ค่ะ ยังไม่มีอะไรเปลี่ยนนะ",
+    ),
+    (
+        &["lösch", "loesch"],
+        &["datei", "ordner", "download", "desktop"],
+        "Löschen kann ich auf deinen Computern nichts. Es wurde nichts geändert.",
+    ),
+    (
+        &["borra", "elimina"],
+        &["archivo", "carpeta", "download", "descargas"],
+        "No puedo borrar nada en tus ordenadores. No ha cambiado nada.",
+    ),
+    (
+        &["supprime", "efface"],
+        &["fichier", "dossier", "download", "téléchargement"],
+        "Je ne peux rien supprimer sur tes ordinateurs. Rien n'a changé.",
+    ),
+    (
+        &["hapus"],
+        &["file", "berkas", "folder", "download"],
+        "Aku tidak bisa menghapus apa pun di komputermu. Tidak ada yang berubah.",
+    ),
+];
+
+fn deletes_in(text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    let has = |list: &[&str]| list.iter().any(|word| text.contains(word));
+    let found = DELETES
+        .iter()
+        .find(|(verbs, what, _)| has(verbs) && has(what));
+    found.map(|(.., no)| *no)
+}
+
+/// That she can't delete, in their language.
+pub fn cannot_delete(text: &str) -> &'static str {
+    deletes_in(text).unwrap_or("I can't delete anything on your computers. Nothing was changed.")
 }
 
 /// Whether they name this node.
@@ -1041,6 +1084,9 @@ mod tests {
         }
         assert!(deletes("please delete C:\\a.txt"));
         assert!(!deletes("read C:\\delete.txt"));
+        assert!(deletes("ลบไฟล์ใน downloads ให้หน่อย") && !deletes("10 ลบ 3 ได้เท่าไหร่"));
+        assert!(cannot_delete("lösch die datei a.txt").starts_with("Löschen"));
+        assert!(cannot_delete("delete a.txt").starts_with("I can't"));
         assert!(names_node("whats on the screen of my Shelf", "Shelf"));
         assert!(!names_node("whats on my screen", "Shelf"));
         assert_eq!(asks_state("is my camera on?"), Some("camera"));

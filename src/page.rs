@@ -126,7 +126,12 @@ pub fn person(
     ]);
     if memory.unanswered().is_some() && !thinking {
         if let Some((_, why)) = eve.trouble.as_ref().filter(|(p, _)| *p == memory.person) {
-            blocks.push(json!({"type": "text", "text": format!("I could not answer: {why}.")}));
+            let more = match eve.waits() {
+                Some(_) => " I will try again by myself.",
+                None => "",
+            };
+            blocks
+                .push(json!({"type": "text", "text": format!("I could not answer: {why}.{more}")}));
         }
         blocks.push(json!({"type": "buttons",
             "buttons": [button("again", "Try again", "", "plain")]}));

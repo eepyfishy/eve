@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 
 pub trait Eef {
     /// Ask and wait for the answer.
@@ -41,10 +42,19 @@ impl Line {
         }
     }
 
-    /// Wait for whatever happens next; none when eefn closed the line.
-    pub fn next(&mut self) -> Option<Value> {
-        let waited = self.waiting.pop_front();
-        waited.or_else(|| self.from.recv().ok())
+    /// Wait for whatever happens next; none when eefn closed the line. With a
+    /// time, that it is over happens too.
+    pub fn next(&mut self, within: Option<Duration>) -> Option<Value> {
+        if let Some(waited) = self.waiting.pop_front() {
+            return Some(waited);
+        }
+        let Some(within) = within else {
+            return self.from.recv().ok();
+        };
+        match self.from.recv_timeout(within) {
+            Err(RecvTimeoutError::Timeout) => Some(json!({"event": "later"})),
+            line => line.ok(),
+        }
     }
 }
 

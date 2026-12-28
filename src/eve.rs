@@ -19,6 +19,9 @@ use std::path::PathBuf;
 
 /// A question that waited longer than this is not answered by itself.
 const FRESH: i64 = 60 * MINUTE;
+/// How soon she tries again when no model could be asked, such as while the PC
+/// that lends one is off; later ones wait as long as the last.
+const TRIES: [i64; 4] = [MINUTE / 6, MINUTE / 2, MINUTE, 2 * MINUTE];
 /// Another node's news is worth a notice only for this long.
 const NEWS: i64 = 15 * MINUTE;
 /// From how many percent on the page says how full her memory is, and from
@@ -55,6 +58,9 @@ pub struct Eve {
     pub thinking: Option<Thinking>,
     /// Why the last question has no answer, and whose question it was.
     pub trouble: Option<(String, String)>,
+    /// When she tries again by herself, and how often she did.
+    later: Option<i64>,
+    tries: usize,
     /// The person pressed "forget everything about me" once.
     pub sure: bool,
     pub new_name: bool,
@@ -93,6 +99,8 @@ enum Again {
     NoTasks,
     /// The same, after she said that she has no data on what anyone knows.
     Knows,
+    /// It took another time for a reminder that waits for their yes as a no.
+    Moves,
 }
 
 /// Whether her words have what is free, and not only how large the drive is.
@@ -253,6 +261,8 @@ impl Eve {
             uses: BTreeSet::new(),
             thinking: None,
             trouble: None,
+            later: None,
+            tries: 0,
             sure: false,
             new_name: false,
             told: BTreeSet::new(),
@@ -313,6 +323,12 @@ impl Eve {
         Ok(())
     }
 
+    /// How long until she tries again by herself.
+    pub fn waits(&self) -> Option<std::time::Duration> {
+        let left = self.later? - (self.clock)();
+        Some(std::time::Duration::from_millis(left.max(0) as u64))
+    }
+
     /// Something happened: a line from eefn.
     pub fn hear(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
         match line["event"].as_str() {
@@ -324,6 +340,13 @@ impl Eve {
             Some("store") => self.news(eef, line)?,
             Some("status") => self.status(eef, line)?,
             Some("job") => self.job(eef, line)?,
+            Some("later") => {
+                self.later = None;
+                if let Some(person) = self.person.clone() {
+                    let memory = Memory::load(eef, &person)?;
+                    self.think(eef, &memory)?;
+                }
+            }
             Some("group") => {}
             Some(_) => return Ok(()),
             None => match self.groups.thought(eef, line) {
@@ -1064,8 +1087,10 @@ impl Eve {
             history,
             &*self.zone,
         );
-        if again == Again::Knows {
-            mind::say_what_you_know(&mut question);
+        match again {
+            Again::Knows => mind::hint(&mut question, mind::COMMON),
+            Again::Moves => mind::hint(&mut question, mind::MOVES),
+            _ => {}
         }
         let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
@@ -1225,7 +1250,12 @@ impl Eve {
                 let again = if knows { Again::Knows } else { Again::NoTasks };
                 self.begin(eef, &memory, key, history, again)
             }
-            Ok(thought) => {
+            Ok(thought) if !thinking.again && thought.moves_what_waits(&memory) => {
+                let (key, history) = (thinking.key, thinking.history);
+                self.begin(eef, &memory, key, history, Again::Moves)
+            }
+            Ok(mut thought) => {
+                thought.keep_allergy(mind::newest(&memory));
                 self.trouble = None;
                 // Small models like to say things twice.
                 let facts = thought.facts(&memory);
@@ -1629,8 +1659,7 @@ impl Eve {
                     // missing, such as where the file is.
                     let asks = say.trim_end().ends_with(['?', '\u{ff1f}', '\u{61f}']);
                     if thought.wants_done(&memory) && settings::deletes(words) {
-                        say = "I can't delete anything on your computers. Nothing was changed."
-                            .into();
+                        say = settings::cannot_delete(words).into();
                     } else if thought.wants_done(&memory) && !asks {
                         // It took a job for something that needs none, such as
                         // writing a letter: once more without any.
@@ -1671,10 +1700,17 @@ impl Eve {
                 say = mind::with_help(say, words);
                 let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
                 self.told.insert(key);
+                // They may have stopped waiting for it.
+                if std::mem::take(&mut self.tries) > 1 {
+                    self.tell(eef, &memory.person, &say)?;
+                }
                 Ok(())
             }
             Err(why) => {
-                self.miss(eef, "model.run", &why);
+                // Once for all the times she tries.
+                if self.tries == 0 {
+                    self.miss(eef, "model.run", &why);
+                }
                 // Too much for a small model: once more with less of it.
                 if why.contains("context") && thinking.history > mind::HISTORY / 4 {
                     return self.begin(
@@ -1689,6 +1725,11 @@ impl Eve {
                 if answered && !thinking.again {
                     let (key, history) = (thinking.key, thinking.history);
                     return self.begin(eef, &memory, key, history, Again::Same);
+                }
+                if !answered && self.person.as_ref() == Some(&memory.person) {
+                    let wait = TRIES[self.tries.min(TRIES.len() - 1)];
+                    self.later = Some((self.clock)() + wait);
+                    self.tries += 1;
                 }
                 self.ask_others(eef, &memory, &thinking.key, &why)
             }

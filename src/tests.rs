@@ -606,6 +606,39 @@ fn people_are_kept_apart_and_can_be_forgotten() {
 }
 
 #[test]
+fn she_tries_again_when_the_pc_with_the_model_was_away() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "hello");
+    assert!(here.eve.waits().is_none());
+    let mut waited = vec![];
+    for at in 0..5 {
+        let id = here.node.asked[at].0;
+        here.hear(json!({"id": id, "error": "the PC with the model is off"}));
+        assert!(here.page().contains("I will try again by myself"));
+        let wait = here.eve.waits().unwrap().as_millis() as i64;
+        waited.push(wait / 1000);
+        NOW.set(now() + wait);
+        here.hear(json!({"event": "later"}));
+        assert_eq!(here.node.asked.len(), at + 2);
+        assert!(here.eve.waits().is_none());
+    }
+    assert_eq!(waited, [10, 30, 60, 120, 120]);
+    here.answer(reply("Hi Mika!"));
+    assert!(here.page().contains("Hi Mika!") && here.eve.waits().is_none());
+    assert_eq!(
+        here.node.notices,
+        ["Hi Mika!"],
+        "they may look elsewhere by now"
+    );
+    // At once: no notice.
+    here.press("say", "and you?");
+    here.answer(reply("Fine."));
+    assert_eq!(here.node.notices.len(), 1);
+}
+
+#[test]
 fn what_a_model_gets_wrong_does_no_harm() {
     let shared: Rc<RefCell<Shared>> = Rc::default();
     let mut here = Place::new("desk", ALL, &shared);

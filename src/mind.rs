@@ -632,7 +632,116 @@ pub fn hers(say: &str, words: &str) -> String {
             plain = rest.into();
         }
     }
-    plain
+    as_she(plain)
+}
+
+/// Thai has other words for a woman who speaks; the model mostly takes a man's.
+fn as_she(mut say: String) -> String {
+    if !say.chars().any(|c| ('\u{e00}'..='\u{e7f}').contains(&c)) {
+        return say;
+    }
+    say = say.replace("ครับผม", "ครับ");
+    for asks in [
+        "ไหม",
+        "มั้ย",
+        "อะไร",
+        "เหรอ",
+        "หรือ",
+        "เปล่า",
+        "ไหน",
+        "ยังไง",
+        "อย่างไร",
+        "เท่าไหร่",
+        "เมื่อไหร่",
+        "ใคร",
+        "ทำไม",
+        "นะ",
+        "ล่ะ",
+        "หรือยัง",
+    ] {
+        for gap in ["", " "] {
+            say = say.replace(&format!("{asks}{gap}ครับ"), &format!("{asks}{gap}คะ"));
+        }
+    }
+    say = say.replace("ครับ", "ค่ะ");
+    // The same word means hair, so only where it can be nothing but "I".
+    for next in [
+        "ไม่",
+        "จะ",
+        "คือ",
+        "ชื่อ",
+        "เป็น",
+        "อยู่",
+        "สามารถ",
+        "ช่วย",
+        "จำ",
+        "ขอ",
+        "คิด",
+        "ชอบ",
+        "มี",
+        "ได้",
+        "ก็",
+        "รู้",
+        "ทำ",
+        "เข้าใจ",
+        "ยัง",
+        "พร้อม",
+        "ดู",
+        "อยาก",
+        "เอง",
+        "แนะนำ",
+        "ต้อง",
+    ] {
+        say = say.replace(&format!("ผม{next}"), &format!("ฉัน{next}"));
+    }
+    for before in ["ให้", "บอก", "ถาม", "คุยกับ"] {
+        say = say.replace(&format!("{before}ผม"), &format!("{before}ฉัน"));
+    }
+    say
+}
+
+#[test]
+fn she_speaks_thai_as_a_woman() {
+    let says = |say: &str| hers(say, "สวัสดี");
+    assert_eq!(
+        says("สวัสดีครับ มีอะไรให้ผมช่วยไหมครับ"),
+        "สวัสดีค่ะ มีอะไรให้ฉันช่วยไหมคะ"
+    );
+    assert_eq!(says("ผมไม่แน่ใจครับ"), "ฉันไม่แน่ใจค่ะ");
+    assert_eq!(says("สระผมทุกวันก็ได้นะครับ"), "สระผมทุกวันก็ได้นะคะ");
+    assert_eq!(hers("Fine.", "x"), "Fine.");
+}
+
+/// In the languages people write to her most.
+const ALLERGIC: [&str; 9] = [
+    "allerg",
+    "alerg",
+    "аллерг",
+    "алерг",
+    "アレルギー",
+    "过敏",
+    "過敏",
+    "알레르기",
+    "แพ้",
+];
+
+#[test]
+fn an_allergy_stays_one() {
+    let keeps = |words: &str, fact: &str| {
+        let mut thought = Thought {
+            remember: vec![fact.into()],
+            to_person: "รับทราบ คุณไม่ชอบกุ้ง".into(),
+            ..Thought::default()
+        };
+        thought.keep_allergy(words);
+        (thought.remember.remove(0), thought.to_person)
+    };
+    let (fact, say) = keeps("จำไว้นะ ฉันแพ้กุ้ง", "ไม่ชอบกุ้ง");
+    assert_eq!((&*fact, &*say), ("แพ้กุ้ง", "รับทราบ คุณแพ้กุ้ง"));
+    let words = "ich bin allergisch gegen erdnüsse";
+    assert_eq!(keeps(words, "Mag keine Erdnüsse").0, words);
+    assert_eq!(keeps(words, "Erdnussallergie").0, "Erdnussallergie");
+    assert_eq!(keeps("i hate nuts", "Hates nuts").0, "Hates nuts");
 }
 
 const ENGLISH: [&str; 24] = [
@@ -1356,6 +1465,42 @@ impl Thought {
     /// Whether it only wants to stop a routine while there is none.
     pub fn stops_nothing(&self, memory: &Memory) -> bool {
         self.asks == [Asks::StopRoutine] && memory.routines.is_empty()
+    }
+
+    /// "make it nine" for a reminder that waits for their yes: the model asks
+    /// back about the new time, but gives no reminder.
+    pub fn moves_what_waits(&self, memory: &Memory) -> bool {
+        let waits = memory
+            .wishes
+            .iter()
+            .any(|wish| matches!(wish.is, Wish::Routine { .. }));
+        self.stops_nothing(memory)
+            && waits
+            && self.routines.is_empty()
+            && self.to_person.contains(['?', '\u{ff1f}', '\u{61f}'])
+    }
+
+    /// Being allergic is more than not liking something, and a small model
+    /// writes down the one for the other.
+    pub fn keep_allergy(&mut self, words: &str) {
+        let low = words.to_lowercase();
+        if low.contains("แพ้") {
+            for text in self.remember.iter_mut().chain([&mut self.to_person]) {
+                *text = text.replace("ไม่ชอบ", "แพ้");
+            }
+        }
+        let says = |text: &str| {
+            let text = text.to_lowercase();
+            ALLERGIC.iter().any(|word| text.contains(word))
+        };
+        if let [fact] = &mut self.remember[..]
+            && says(words)
+            && !says(fact)
+            && !low.contains(['?', '\u{ff1f}'])
+            && low.chars().count() < 200
+        {
+            *fact = words.trim().to_owned();
+        }
     }
 
     /// Whether the model says that it chose something to do.
@@ -2507,18 +2652,22 @@ pub fn question(
         "waited_for": true, "schema": schema(memory, can)})
 }
 
-/// For the second try, after she said that she has no data on something. It
-/// stands beside the question: far above it, a small model overlooks it.
-pub fn say_what_you_know(question: &mut Value) {
+/// For the second try, after she said that she has no data on something.
+pub const COMMON: &str = "this is common knowledge that you learned from books. Answer it now in one or \
+    two sentences with the name, the year or the number, roughly if you are not sure. Do not say that \
+    you lack data and do not offer another topic.";
+
+/// For the second try, after it stopped a reminder that only gets another time.
+pub const MOVES: &str = "they want the reminder that waits for their yes, only changed. Put the whole \
+    reminder with what they changed in routines, and ask whether it is right so.";
+
+/// A note beside the question: far above it, a small model overlooks it.
+pub fn hint(question: &mut Value, note: &str) {
     let newest = question["messages"]
         .as_array_mut()
         .and_then(|all| all.last_mut());
     if let Some(Value::String(words)) = newest.and_then(|last| last.get_mut("content")) {
-        words.push_str(
-            "\n(Note from eef, not from them: this is common knowledge that you learned from books. Answer it \
-             now in one or two sentences with the name, the year or the number, roughly if you are not sure. \
-             Do not say that you lack data and do not offer another topic.)",
-        );
+        words.push_str(&format!("\n(Note from eef, not from them: {note})"));
     }
 }
 
