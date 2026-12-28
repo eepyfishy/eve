@@ -166,6 +166,46 @@ pub fn words(zone: &dyn Zone, utc_ms: i64) -> String {
     )
 }
 
+/// The date they gave, moved to the weekday they named: the one next to it, and
+/// the first to come when there is no date.
+pub fn on_weekday(zone: &dyn Zone, utc_ms: i64, given: &str, want: usize) -> String {
+    let today = zone.local(utc_ms).div_euclid(DAY);
+    let mut parts = given.splitn(3, '-').map(|part| part.parse::<i64>().ok());
+    let given = (|| Some(days(parts.next()??, parts.next()??, parts.next()??)))();
+    let near = given.filter(|day| (today..today + 400).contains(day));
+    let fits = |day: &i64| weekday(day * DAY) == want && *day >= today;
+    let day = match near {
+        Some(day) => [0, -1, 1, -2, 2, -3, 3]
+            .iter()
+            .map(|by| day + by)
+            .find(fits),
+        None => None,
+    };
+    let day = day
+        .or_else(|| (today..today + 7).find(fits))
+        .unwrap_or(today);
+    let (year, month, day) = date(day);
+    format!("{year}-{month:02}-{day:02}")
+}
+
+/// The same day in the next year for one that is months ago.
+pub fn to_come(zone: &dyn Zone, utc_ms: i64, given: &str) -> String {
+    let today = zone.local(utc_ms).div_euclid(DAY);
+    let mut parts = given.splitn(3, '-').map(|part| part.parse::<i64>().ok());
+    let moved = (|| {
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        let ago = today - days(year, month, day);
+        (60..366)
+            .contains(&ago)
+            .then(|| format!("{}-{month:02}-{day:02}", year + 1))
+    })();
+    moved.unwrap_or_else(|| given.into())
+}
+
+pub fn year(zone: &dyn Zone, utc_ms: i64) -> i64 {
+    date(zone.local(utc_ms).div_euclid(DAY)).0
+}
+
 /// Small models count days badly.
 pub fn to_new_year(zone: &dyn Zone, utc_ms: i64) -> i64 {
     let today = zone.local(utc_ms).div_euclid(DAY);
@@ -203,10 +243,15 @@ impl When {
     /// The time for behind a question, in any language: "14:50", with the date
     /// unless it is today. None when the question has the time in it.
     pub fn shown(&self, question: &str, zone: &dyn Zone, now: i64) -> Option<String> {
-        if question.contains(self.at.trim_start_matches('0')) {
+        let (year, month, day) = date(zone.local(now).div_euclid(DAY));
+        // A day further on is worth its date: "next Tuesday" can mean two.
+        let (y, m, d) = date(zone.local(now).div_euclid(DAY) + 1);
+        let soon = self.date.is_empty()
+            || self.date == format!("{year}-{month:02}-{day:02}")
+            || self.date == format!("{y}-{m:02}-{d:02}");
+        if soon && question.contains(self.at.trim_start_matches('0')) {
             return None;
         }
-        let (year, month, day) = date(zone.local(now).div_euclid(DAY));
         Some(if self.repeats() {
             self.words()
         } else if self.date.is_empty() || self.date == format!("{year}-{month:02}-{day:02}") {
@@ -258,7 +303,7 @@ impl When {
             let names = DAYS.iter().zip(NAMES);
             let on = names.filter(|(day, _)| self.days.iter().any(|d| d == *day));
             let on = on.map(|(_, name)| name).collect::<Vec<_>>().join(", ");
-            format!("{on} at {at}")
+            format!("Every {on} at {at}")
         } else if self.date.is_empty() {
             format!("Once at {at}")
         } else {
@@ -358,7 +403,7 @@ pub mod tests {
         assert_eq!(when("07:00", &DAYS, "").words(), "Every day at 07:00");
         assert_eq!(
             when("07:00", &["wed", "mon"], "").words(),
-            "Monday, Wednesday at 07:00"
+            "Every Monday, Wednesday at 07:00"
         );
     }
 }

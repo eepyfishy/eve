@@ -400,6 +400,28 @@ struct Said {
     say: String,
 }
 
+/// Whether it is the answer itself, such as to a sum, which a small model takes
+/// for something to do. A promise is none.
+fn answers(say: &str) -> bool {
+    let say = say.to_lowercase();
+    let words = say
+        .split(|c: char| !c.is_alphanumeric())
+        .collect::<Vec<_>>();
+    let promise = [
+        "i", "ll", "ok", "okay", "done", "sure", "set", "turned", "turning", "opened", "opening",
+        "started", "sent", "will", "on", "off",
+    ];
+    say.contains(|c: char| c.is_ascii_digit()) && !words.iter().any(|word| promise.contains(word))
+}
+
+#[cfg(test)]
+#[test]
+fn a_sum_is_no_job() {
+    assert!(answers("17 times 23 is 391"));
+    assert!(!answers("ok, opened 2 windows"));
+    assert!(!answers("i can't"));
+}
+
 /// What she says. What she can't do in a group she says herself: a small model
 /// promises it.
 fn said(answer: &Value) -> Result<String, String> {
@@ -408,7 +430,7 @@ fn said(answer: &Value) -> Result<String, String> {
         .map_err(|_| "the model answered something eve could not read")?;
     Ok(match said.asks.as_str() {
         "remind" => NO_REMINDERS.into(),
-        "do" => ONLY_TALK.into(),
+        "do" if !answers(&said.say) => ONLY_TALK.into(),
         _ => plain(&said.say),
     })
 }

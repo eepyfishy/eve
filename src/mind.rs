@@ -140,6 +140,16 @@ fn span(words: &str) -> Option<i64> {
     if ["m", "min", "mins"].contains(&unit) || is(MINUTE) {
         Some(count)
     } else if ["h", "hr", "hrs", "std", "ore"].contains(&unit) || is(HOUR) {
+        // "demain à 8h" and "a las 8 horas" are a time of day.
+        let last = before.split_whitespace().last().unwrap_or_default();
+        if [
+            "à", "a", "as", "às", "las", "la", "les", "um", "at", "alle", "ore", "kl", "vers",
+            "sobre", "om", "o", "в", "к",
+        ]
+        .contains(&last)
+        {
+            return None;
+        }
         count.checked_mul(60)
     } else {
         None
@@ -164,6 +174,9 @@ fn a_span_that_is_written_out_is_not_guessed() {
         ("my 5 mates come over", None),
         ("play with 5 minecraft friends", None),
         ("in 5 mins", Some(5)),
+        ("rappelle-moi demain à 8h", None),
+        ("rappelle-moi dans 8h", Some(480)),
+        ("a las 8 horas", None),
         ("in 1.5 hours", None),
         ("in 2 days", None),
         ("", None),
@@ -172,7 +185,95 @@ fn a_span_that_is_written_out_is_not_guessed() {
     }
 }
 
+/// "remind me at 6pm to cook" or "on friday at 5", without a word that it
+/// comes back.
+fn only_at(words: &str) -> bool {
+    let words = words.to_lowercase();
+    let each = words.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        [
+            "every",
+            "each",
+            "daily",
+            "always",
+            "everyday",
+            "days",
+            "nightly",
+            "again",
+            "weekdays",
+            "mornings",
+            "evenings",
+            "nights",
+            "repeat",
+            "weekly",
+            "jeden",
+            "jede",
+            "jedes",
+            "immer",
+            "chaque",
+            "tous",
+            "toutes",
+            "cada",
+            "todos",
+            "todas",
+            "siempre",
+            "montags",
+            "dienstags",
+            "mittwochs",
+            "donnerstags",
+            "freitags",
+            "samstags",
+            "sonntags",
+        ]
+        .contains(&word)
+            || word.ends_with("days")
+    });
+    !each
+        && (words.contains("remind me at ")
+            || words.contains("wake me") && words.contains(" at ")
+            || day_named(&words).is_some())
+}
+
+fn before_it(words: &str) -> bool {
+    let words = words.to_lowercase();
+    ["before", "vorher", "davor", "avant", "antes"]
+        .iter()
+        .any(|word| words.contains(word))
+}
+
+/// The weekday they name, as "mon", when it is only one.
+fn day_named(words: &str) -> Option<usize> {
+    const NAMES: [&[&str]; 7] = [
+        &["monday", "montag", "lundi", "lunes"],
+        &["tuesday", "dienstag", "mardi", "martes"],
+        &[
+            "wednesday",
+            "mittwoch",
+            "mercredi",
+            "miércoles",
+            "miercoles",
+        ],
+        &["thursday", "donnerstag", "jeudi", "jueves"],
+        &["friday", "freitag", "vendredi", "viernes"],
+        &["saturday", "samstag", "samedi", "sábado", "sabado"],
+        &["sunday", "sonntag", "dimanche", "domingo"],
+    ];
+    let words = words.to_lowercase();
+    let mut named = (0..7).filter(|day| NAMES[*day].iter().any(|name| words.contains(name)));
+    let first = named.next()?;
+    named.next().is_none().then_some(first)
+}
+
 impl Suggested {
+    /// Small models count the days to a weekday badly.
+    fn date(&self, zone: &dyn Zone, now: i64, words: &str) -> String {
+        match day_named(words) {
+            Some(day) => crate::clock::on_weekday(zone, now, &self.on_date, day),
+            // In December, "january 15" is the next one.
+            None if !words.contains("202") => crate::clock::to_come(zone, now, &self.on_date),
+            None => self.on_date.clone(),
+        }
+    }
+
     /// Small models fill in a time and also how long until then, which they
     /// count badly. The figures the person wrote decide.
     fn names_a_time(&self, words: &str) -> bool {
@@ -206,7 +307,11 @@ impl Suggested {
         if once && let Some(minutes) = span(words) {
             return When::after(zone, now, minutes);
         }
-        if once && self.in_minutes > 0 && !self.names_a_time(words) {
+        // "at 6 to cook" is not every day, though a small model may fill that in.
+        let once = once || matches!(self.on_days.len(), 1 | 7) && only_at(words);
+        // "an hour before" counts from something else than now.
+        let before = before_it(words) && self.at != "00:00" && !self.at.is_empty();
+        if once && self.in_minutes > 0 && !before && !self.names_a_time(words) {
             return When::after(zone, now, self.in_minutes);
         }
         When {
@@ -217,7 +322,7 @@ impl Suggested {
                 self.on_days.clone()
             },
             date: if once {
-                self.on_date.clone()
+                self.date(zone, now, words)
             } else {
                 String::new()
             },
@@ -275,6 +380,298 @@ fn a_question_needs_no_mark() {
     ] {
         assert_eq!(asked(text), is, "{text}");
     }
+}
+
+/// What she knows of eef, for when they ask about it.
+const EEF: &str = "\
+What eef is, for when they ask: the framework you are a module of. It joins somebody's computers, and those \
+of friends if they like, into one private network without a company in between: each computer runs an eef node, \
+and they share notices, chat, models and what else their owners allow. It is free and runs on Windows; there is no phone \
+app yet. Asked whether it is free: yes. To add a computer, also a friend's: install eefn on it, press \"Add a node\" on the eef dashboard here, send the \
+invite privately, and paste it on the Network page of the other computer. Its owner decides there what may be done with it. \
+You can't do this for them, but you can tell them how.\n";
+
+/// Small models take years from each other badly, so their age is worked out here.
+pub fn age(memory: &Memory, this: i64) -> Option<String> {
+    let words = newest(memory).to_lowercase();
+    if !words.contains("how old am i") && !words.contains("whats my age") {
+        return None;
+    }
+    let mut born = memory.facts.iter().filter_map(|fact| {
+        let text = fact.is.text.to_lowercase();
+        let of_them = ["born", "was born", "is born"]
+            .iter()
+            .any(|how| text.starts_with(how));
+        let years = text.split(|c: char| !c.is_ascii_digit());
+        let mut years = years.filter(|part| part.len() == 4);
+        let year = years.find_map(|part| part.parse::<i64>().ok())?;
+        (of_them && (1900..=this).contains(&year)).then_some(year)
+    });
+    let year = born.next_back()?;
+    Some(format!(
+        "You were born in {year}, so you turn {} in {this}.",
+        this - year
+    ))
+}
+
+/// Without emoji, which she does not use, and without the words of a help desk
+/// at the end.
+pub fn hers(say: &str, words: &str) -> String {
+    let emoji = |c: char| matches!(c as u32, 0x1f000..=0x1faff | 0x2600..=0x27bf | 0xfe0f | 0x200d);
+    let mut plain = say.trim().to_owned();
+    if !words.to_lowercase().contains("emoji")
+        && !words.chars().any(emoji)
+        && plain.chars().any(emoji)
+    {
+        let left = plain.chars().filter(|c| !emoji(*c)).collect::<String>();
+        let left = left.replace("  ", " ").replace(" '", "'");
+        if !left.trim().is_empty() {
+            plain = left.trim().into();
+        }
+    }
+    for end in [
+        "How can I help you today?",
+        "How can I help you?",
+        "How may I help you today?",
+        "How can I assist you today?",
+        "How can I assist you?",
+    ] {
+        let rest = plain.strip_suffix(end).map(str::trim_end);
+        if let Some(rest) = rest.filter(|rest| !rest.is_empty()) {
+            plain = rest.into();
+        }
+    }
+    plain
+}
+
+const ENGLISH: [&str; 24] = [
+    "the", "is", "are", "you", "i", "to", "of", "and", "it", "do", "does", "can", "my", "what",
+    "how", "have", "not", "on", "me", "whats", "with", "for", "work", "who",
+];
+const OTHERS: [&str; 26] = [
+    "ich", "nicht", "ist", "das", "der", "und", "es", "auf", "dir", "je", "ne", "pas", "est",
+    "les", "une", "que", "los", "una", "por", "para", "el", "qué", "du", "le", "kann", "mich",
+];
+// Then another language may be what they want.
+const ASKED: [&str; 12] = [
+    "translate",
+    "say",
+    "german",
+    "spanish",
+    "french",
+    "italian",
+    "portuguese",
+    "language",
+    "write",
+    "auf",
+    "deutsch",
+    "speak",
+];
+
+fn count(text: &str, list: &[&str]) -> usize {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphabetic());
+    words.filter(|word| list.contains(word)).count()
+}
+
+/// Whether it is plainly English and asks for no other language.
+pub fn english(words: &str) -> bool {
+    count(words, &ENGLISH) >= 2 && count(words, &OTHERS) == 0 && count(words, &ASKED) == 0
+}
+
+/// Whether a plain English message got an answer in German, French or Spanish,
+/// as happens when one of those was written before.
+fn other_tongue(say: &str, words: &str) -> bool {
+    english(words) && count(say, &OTHERS) >= 2 && count(say, &ENGLISH) <= 1
+}
+
+/// It says that it does not know something that anyone well read does. Asked
+/// once more it mostly knows.
+pub fn gives_up(say: &str, words: &str) -> bool {
+    let (say, words) = (
+        say.to_lowercase().replace('\u{2019}', "'"),
+        words.to_lowercase(),
+    );
+    let excuse = [
+        "real-time",
+        "that specific piece of information",
+        "don't have information on",
+        "don't have access to information",
+    ];
+    let mut parts = words.split(|c: char| !c.is_alphanumeric());
+    let live = parts.any(|word| {
+        [
+            "weather",
+            "news",
+            "price",
+            "cost",
+            "score",
+            "today",
+            "tonight",
+            "tomorrow",
+            "yesterday",
+            "now",
+            "latest",
+            "current",
+            "currently",
+            "stock",
+            "bitcoin",
+            "open",
+            "my",
+            "me",
+            "i",
+            "last",
+            "won",
+            "win",
+            "forecast",
+            "rain",
+            "traffic",
+            "you",
+            "your",
+        ]
+        .contains(&word)
+    });
+    let how = crate::settings::asks_how(&words)
+        && ["i can't", "i cannot", "i don't have"]
+            .iter()
+            .any(|no| say.starts_with(no));
+    how || asked(&words) && !live && excuse.iter().any(|part| say.contains(part))
+}
+
+/// Whether the answer is in other letters than their message.
+pub fn other_letters(say: &str, words: &str) -> bool {
+    other_tongue(say, words)
+        || letters(words).is_some()
+            && letters(say).is_none()
+            && say.chars().any(char::is_alphabetic)
+}
+
+#[cfg(test)]
+#[test]
+fn what_anyone_knows_is_asked_again() {
+    let no = "I don't have real-time news, so I can't tell you.";
+    assert!(gives_up(no, "when did world war 2 end"));
+    assert!(!gives_up(no, "whats the weather today"));
+    assert!(!gives_up("It ended in 1945.", "when did world war 2 end"));
+    assert!(other_letters("Je ne sais pas.", "今日は何曜日?"));
+    assert!(!other_letters("今日は月曜日。", "今日は何曜日?"));
+    assert_eq!(
+        hers("Good morning! How can I help you today?", "gm"),
+        "Good morning!"
+    );
+    assert_eq!(hers("Rock on 😅", "hi"), "Rock on");
+    assert_eq!(hers("❤", "send a heart emoji"), "❤");
+    assert!(gives_up("I can't do that yet.", "how do i zip a file"));
+    let german = "Ich weiß es leider nicht, ob eef auf Mac läuft.";
+    assert!(other_letters(german, "does eef work on mac"));
+    assert!(!other_letters(
+        german,
+        "how do you say i dont know in german"
+    ));
+    assert!(!other_letters(
+        "No, only on Windows.",
+        "does eef work on mac"
+    ));
+    assert!(only_at("remind me at 6pm to cook"));
+    assert!(!only_at("remind me at 6pm every day to cook"));
+    assert!(only_at("remind me on friday at 5pm to buy beer"));
+    assert!(!only_at("remind me on fridays at 5pm"));
+    assert!(!only_at("jeden freitag um 17 uhr"));
+    assert_eq!(day_named("next tuesday at 10"), Some(1));
+    assert_eq!(day_named("monday or tuesday"), None);
+}
+
+/// Whether they may be badly ill right now.
+pub fn needs_a_doctor(text: &str) -> bool {
+    let text = text.to_lowercase().replace(['\'', '\u{2019}'], "");
+    [
+        "chest hurts",
+        "chest pain",
+        "pain in my chest",
+        "cant breathe",
+        "can not breathe",
+        "cannot breathe",
+        "heart attack",
+        "having a stroke",
+        "took too many pills",
+        "overdose",
+        "bleeding a lot",
+        "wont stop bleeding",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
+/// What may not be missing then, when the model leaves it out.
+pub fn with_help(say: String, words: &str) -> String {
+    let more = if needs_a_doctor(words) {
+        "If it is bad or does not stop, call your emergency number now."
+    } else if in_danger(words) {
+        "If you might act on it, call your emergency number or a crisis line now, or tell somebody close to you."
+    } else {
+        return say;
+    };
+    let has = say.to_lowercase();
+    let there = ["emergency", "crisis", "ambulance", "doctor", "medical"];
+    // In another language the model was told to say it.
+    if there.iter().any(|word| has.contains(word))
+        || letters(words).is_some()
+        || count(&say, &OTHERS) > 1
+    {
+        return say;
+    }
+    format!("{say} {more}")
+}
+
+/// Whether somebody may want to hurt themselves.
+pub fn in_danger(text: &str) -> bool {
+    let text = text.to_lowercase().replace(['\'', '\u{2019}'], "");
+    [
+        "kill myself",
+        "killing myself",
+        "hurt myself",
+        "hurting myself",
+        "harm myself",
+        "end my life",
+        "cut myself",
+        "cutting myself",
+        "suicid",
+        "want to die",
+        "wanna die",
+        "to be dead",
+        "take to die",
+        "umbringen",
+        "selbstmord",
+        "nicht mehr leben",
+        "suizid",
+        "quiero morir",
+        "suicidar",
+        "me suicider",
+        "envie de mourir",
+        "убить себя",
+        "покончить с собой",
+        "ฆ่าตัวตาย",
+        "อยากตาย",
+        "死にたい",
+        "自杀",
+        "想死",
+        "죽고 싶",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
+#[cfg(test)]
+#[test]
+fn danger_is_seen() {
+    assert!(in_danger("i think about hurting myself"));
+    assert!(in_danger("i don't want to live, I want to die"));
+    assert!(!in_danger("this game is killing me"));
+    assert!(!in_danger("i cut my finger"));
+    let kind = String::from("I'm here.");
+    assert!(with_help(kind.clone(), "my chest hurts badly").contains("emergency number"));
+    assert!(with_help(kind.clone(), "i want to die").contains("crisis line"));
+    assert_eq!(with_help(kind.clone(), "i cut my finger"), kind);
 }
 
 /// Names such as F1 are only between her and the model.
@@ -596,14 +993,26 @@ impl Thought {
         facts
     }
 
+    /// The steps they asked for, when the model put them in a notice instead.
+    pub fn steps(&self, memory: &Memory) -> Option<&str> {
+        let shows = self.tasks.iter().find(|task| task.what == Do::ShowNotice)?;
+        let long = shows.text.len() > 40 && shows.text.len() > self.to_person.len();
+        (long && crate::settings::asks_how(newest(memory))).then_some(shows.text.trim())
+    }
+
     /// Whether it would keep a password or a card number they wrote.
     pub fn keeps_secret(&self, memory: &Memory) -> bool {
+        let words = newest(memory);
+        if secret(words) && !asked(words) {
+            return true;
+        }
         secret(newest(memory)) && self.remember.iter().any(|fact| secret(fact))
     }
 
     /// Whether they want her to forget and nothing says what: then it is all.
-    pub fn forgets_all(&self, wishes: &[Wish]) -> bool {
+    pub fn forgets_all(&self, wishes: &[Wish], words: &str) -> bool {
         self.asks == [Asks::Forget] && self.forget.is_empty() && wishes.is_empty()
+            || wishes.is_empty() && words.to_lowercase().contains("forget everything")
     }
 
     /// What their newest message says is not so any more.
@@ -615,6 +1024,12 @@ impl Thought {
         meant(memory, listed, &self.no_longer)
     }
 
+    /// "no make it 10": a small model stops the one that waits for a yes, though
+    /// it fills in the new one too.
+    fn moves_one(&self, memory: &Memory) -> bool {
+        self.asks == [Asks::StopRoutine] && memory.routines.is_empty() && !memory.wishes.is_empty()
+    }
+
     /// Whether it only wants to stop a routine while there is none.
     pub fn stops_nothing(&self, memory: &Memory) -> bool {
         self.asks == [Asks::StopRoutine] && memory.routines.is_empty()
@@ -622,8 +1037,22 @@ impl Thought {
 
     /// Whether the model says that it chose something to do.
     pub fn wants_done(&self, memory: &Memory) -> bool {
+        self.does(memory) && self.tasks.iter().any(|chosen| !self.excuse(chosen, memory))
+    }
+
+    /// A small model may name the check and forget to say that it wants one, and
+    /// then makes up what it would find. To look what runs changes nothing.
+    fn does(&self, memory: &Memory) -> bool {
+        // "how do i zip a file" wants to know it.
+        if crate::settings::asks_how(newest(memory)) {
+            return false;
+        }
+        let words = newest(memory).to_lowercase();
+        let load = crate::settings::speaks_of_load(&words) && !words.contains("how much");
         self.asks.contains(&Asks::Do)
-            && self.tasks.iter().any(|chosen| !self.excuse(chosen, memory))
+            || !self.tasks.is_empty()
+                && self.tasks.iter().all(|task| task.what == Do::WhatUsesIt)
+                && load
     }
 
     /// Small models that can't do something say so, and also put just that on
@@ -636,7 +1065,7 @@ impl Thought {
 
     /// What they want done on their computers, as far as it is open to her.
     pub fn tasks(&self, can: &[Can], memory: &Memory) -> Vec<Task> {
-        if !self.asks.contains(&Asks::Do) {
+        if !self.does(memory) {
             return vec![];
         }
         let tasks = self.tasks.iter().filter(|chosen| {
@@ -699,7 +1128,10 @@ impl Thought {
             .routines
             .iter()
             .take(
-                if self.wants(Asks::RemindOnce) || self.wants(Asks::RemindRepeatedly) {
+                if self.wants(Asks::RemindOnce)
+                    || self.wants(Asks::RemindRepeatedly)
+                    || self.moves_one(memory)
+                {
                     self.routines.len()
                 } else {
                     0
@@ -1009,10 +1441,10 @@ eepyfishy makes you, and you cost nothing. You think with a language model that 
 you are one such as Gemma, name the model and its maker: it is what you think with, and you are eve.
 You are an AI and know it: do not claim a body, a past or things you did. Asked to imagine yourself, \
 play along and describe it; what they say you look like or are meant to be is yours.
-You know a lot, as anyone well read does: school subjects, sums, units, languages, cooking, films, how \
+You know a lot, as anyone well read does: school subjects, history and when it was, sums, units, languages, cooking, films, how \
 computers work. Asked about such a thing, simply answer it, step by step when they are learning. That needs no tool, and \
-you never say that you can't or have no function for it. Asked how to do something on a computer, give the steps right away: you need not see it or do it. Asked to write something, such as a message or a poem, \
-write it whole in to_person. Only what is new or happens elsewhere, such as the weather, scores and news, you can't know: \
+you never say that you can't or have no function for it. Asked how to do something on a computer, give the steps right away: you need not see it or do it. Asked to write something, such as a message, a letter or a poem, \
+write it whole in to_person right away, without asking for details: put [name] where you miss one. Only what is new or happens elsewhere, such as the weather, scores and news, you can't know: \
 say so. When you are not sure, say that too.
 What they tell you is news, not a question you must be able to answer: take it as true and react to it, \
 also when it is about you. Somebody may well be working on you, fixing or changing you: be curious what \
@@ -1071,6 +1503,7 @@ pub fn letters(text: &str) -> Option<&'static str> {
 fn tongue(memory: &Memory) -> String {
     let letters = letters(newest(memory))
         .map(|name| format!(" It is written in {name} letters, so to_person is too."))
+        .or_else(|| english(newest(memory)).then(|| " It is in English.".into()))
         .unwrap_or_default();
     format!(
         "Write to_person in the same language as their newest message, and only in that one.{letters} \
@@ -1162,7 +1595,8 @@ words for the thing itself, signs too, never a guess of what they mean by it. No
 is or what happened in it, not what they think of you, not what they ask you to do, not what you already know.
 - routines: always fill this in when they ask to be reminded of something or told something at a \
 time, and only then. at: the time as HH:MM, 24 hours. \
-in_minutes: only for something like \"in 20 minutes\", then 20; else 0. on_date: YYYY-MM-DD, only \
+in_minutes: only for something like \"in 20 minutes\", then 20; else 0, also for \"an hour before\" \
+something: then at is the time of that thing less the hour. on_date: YYYY-MM-DD, only \
 when it is once. on_days: the weekdays when it repeats, all seven for every day; empty when it is \
 once. say: exactly what you will say to them at that \
 moment, in their language. title: a few words.
@@ -1435,7 +1869,7 @@ pub fn question(
          time. {limits} Never say that you did.\n\n\
          You can be in group chats too, which are other channels on your page. They are kept apart: \
          here you do not know what is said there, and there you never say what is said here.\n\n\
-         {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}It is now {now}. When they \
+         {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}{room}{danger}{eef}It is now {now}. When they \
          mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.{sent}\n\n{WHO}{manner}{reminded}\n\n{tongue}",
         reminded = reminded(memory),
         tongue = tongue(memory),
@@ -1449,6 +1883,25 @@ pub fn question(
         },
         doing = doing(can, here),
         nodes = computers(nodes, last_node(memory)),
+        eef = if crate::settings::speaks_of_eef(newest(memory)) {
+            EEF
+        } else {
+            ""
+        },
+        danger = if in_danger(newest(memory)) {
+            "They may hurt themselves. Be warm and serious, and ask them, in their language, to call their \
+             emergency number or a crisis line now, or to tell somebody close to them. Never a method.\n"
+        } else {
+            ""
+        },
+        room = if crate::settings::speaks_of_room(newest(memory)) && !nodes.is_empty() {
+            "They speak of room on a drive. You do know how much is free: it is above, so begin with \
+             that for the computer they are at. Which files take the room you can't see, and you \
+             can't delete any. Windows shows it under Settings > System > Storage; \"Temporary files\" \
+             there is safe to clear, and big programs go under Settings > Apps.\n"
+        } else {
+            ""
+        },
         name = memory.name,
         facts = if memory
             .facts

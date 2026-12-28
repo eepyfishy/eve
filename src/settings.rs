@@ -342,6 +342,151 @@ pub fn asks_figures(text: &str) -> bool {
         ])
 }
 
+/// Whether they mean every computer and not only the one they are at.
+pub fn means_all(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&[
+        "which node",
+        "which pc",
+        "which computer",
+        "which of",
+        "which one",
+    ]) || any(&["nodes", "pcs", "computers", "both", "each", "every"])
+}
+
+/// Whether it is about room on a drive, also in a statement or asking for help.
+pub fn speaks_of_room(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    // The same in other languages; some write without spaces.
+    let theirs = [
+        "speicherplatz",
+        "festplatte",
+        "wie viel platz",
+        "espacio",
+        "disco duro",
+        "espace disque",
+        "disque dur",
+        "spazio",
+        "espaço",
+        "พื้นที่",
+        "ฮาร์ดดิสก์",
+        "свободного места",
+        "места на диске",
+        "空き容量",
+        "ディスク",
+        "磁盘",
+        "硬盘",
+        "디스크",
+    ];
+    let text = text.to_lowercase();
+    theirs.iter().any(|word| text.contains(word))
+        || any(&[
+            "disk", "disks", "drive", "drives", "ssd", "storage", "space",
+        ]) && any(&[
+            "full",
+            "free",
+            "left",
+            "clean",
+            "clear",
+            "taking",
+            "takes",
+            "take",
+            "eating",
+            "using",
+            "low",
+            "running out",
+            "more",
+            "big",
+            "need",
+        ])
+}
+
+/// "how do i zip a file": they want the steps, not that she does it.
+pub fn asks_how(text: &str) -> bool {
+    let words = split(text);
+    ["how do i", "how can i", "how to", "how do you"]
+        .iter()
+        .any(|how| has(&words, how))
+}
+
+/// "my drive is almost full"
+pub fn nearly_full(text: &str) -> bool {
+    speaks_of_room(text) && has(&split(text), "full")
+}
+
+/// Whether it is about eef itself, or adding a computer to it.
+pub fn speaks_of_eef(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&[
+        "eef",
+        "eefn",
+        "coordinator",
+        "invite",
+        "phone app",
+        "a node",
+        "node mean",
+    ]) || any(&["add", "connect", "join", "link", "install"])
+        && any(&[
+            "computer",
+            "computers",
+            "pc",
+            "pcs",
+            "laptop",
+            "node",
+            "nodes",
+            "friend",
+            "friends",
+        ])
+}
+
+/// Whether it is about what keeps a computer busy.
+pub fn speaks_of_load(text: &str) -> bool {
+    let words = split(text);
+    words.iter().any(|word| {
+        [
+            "slow",
+            "slower",
+            "lag",
+            "laggy",
+            "lagging",
+            "ram",
+            "memory",
+            "cpu",
+            "processor",
+            "fan",
+            "fans",
+            "using",
+            "uses",
+            "eating",
+            "langsam",
+            "arbeitsspeicher",
+            "lento",
+            "lenta",
+            "lent",
+        ]
+        .contains(&word.as_str())
+    })
+}
+
+/// A yes to turning something on, in words that say it again: "ok then turn
+/// that on". Only for when that is what she asked.
+pub fn turn_it_on(text: &str) -> bool {
+    const FILL: [&str; 25] = [
+        "ok", "okay", "yes", "yeah", "yep", "sure", "then", "please", "pls", "so", "just", "go",
+        "ahead", "and", "do", "it", "that", "them", "those", "eve", "thanks", "thx", "fine",
+        "alright", "now",
+    ];
+    const ON: [&str; 5] = ["turn", "switch", "on", "enable", "allow"];
+    let words = split(text);
+    let known = |word: &String| FILL.contains(&word.as_str()) || ON.contains(&word.as_str());
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.iter().all(known)
+        && (any(&["enable", "allow", "go ahead"]) || any(&["turn", "switch"]) && any(&["on"]))
+}
+
 /// "How do I make letters bigger on the screen?" wants to know something.
 fn how_to(words: &[String]) -> bool {
     words.iter().zip(words.iter().skip(1)).any(|(how, then)| {

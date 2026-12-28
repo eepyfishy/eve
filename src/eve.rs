@@ -83,6 +83,51 @@ fn home(here: &std::path::Path) -> Option<String> {
     Some(path[..end].into())
 }
 
+/// Which time she asks the model about one message.
+#[derive(Clone, Copy, PartialEq)]
+enum Again {
+    First,
+    /// It said nothing readable.
+    Same,
+    /// Without anything to do, only to talk.
+    NoTasks,
+}
+
+/// Whether her words have what is free, and not only how large the drive is.
+fn tells_room(say: &str, real: &str) -> bool {
+    let free = real.split("drive ").skip(1).filter_map(|part| {
+        let part = part.split(" of ").next()?;
+        part.split_whitespace().last()?.split('.').next()
+    });
+    let said = say.split(|c: char| !c.is_ascii_digit()).collect::<Vec<_>>();
+    free.into_iter().all(|free| said.contains(&free))
+}
+
+/// Whether every number in her words is one of these.
+fn same_figures(say: &str, real: &str) -> bool {
+    let numbers = |text: &str| {
+        let parts = text.split(|c: char| !c.is_ascii_digit() && c != '.');
+        let parts = parts.filter_map(|part| part.trim_matches('.').parse::<f64>().ok());
+        parts.collect::<Vec<_>>()
+    };
+    let real = numbers(real);
+    let known = |number: &f64| real.iter().any(|is| (is - number).abs() < 0.6);
+    numbers(say).iter().all(known)
+}
+
+/// She has no reminder, only something they told her.
+fn no_reminder(say: &str) -> String {
+    let mut say = say.to_owned();
+    for claim in [
+        "I have a reminder set for",
+        "I have a reminder for",
+        "I've set a reminder for",
+    ] {
+        say = say.replace(claim, "you have");
+    }
+    say
+}
+
 /// The drives and the heat, out of how a node is in words.
 fn figures(name: &str, how: &str) -> Option<String> {
     let is = |part: &&str| part.starts_with("drive ") || part.ends_with("\u{b0}C");
@@ -132,6 +177,39 @@ fn only_the_figures_they_ask_for_are_said() {
     let is = "Desk: graphics card at 60 \u{b0}C, drive C: 300.0 of 900 GB free.";
     assert_eq!(figures("Desk", how).as_deref(), Some(is));
     assert_eq!(figures("Desk", "offline"), None);
+    assert!(same_figures("You have 300 of 900 GB free.", is));
+    let real = "Shelf: drive C: 100.0 of 400 GB free.";
+    assert!(!tells_room("Shelf hat 400 GB frei.", real));
+    assert!(tells_room("Shelf hat 100 GB frei.", real));
+    assert!(!same_figures("It has 900.0 of 900 GB, so 100 percent.", is));
+    assert_eq!(
+        no_reminder("On Thursday, I have a reminder set for your dentist."),
+        "On Thursday, you have your dentist."
+    );
+    assert!(settings::turn_it_on("ok then turn that on"));
+    assert!(settings::turn_it_on("enable it pls"));
+    for no in [
+        "ok",
+        "dont turn that on",
+        "turn on the camera",
+        "what does that turn on",
+    ] {
+        assert!(!settings::turn_it_on(no), "{no}");
+    }
+    assert!(settings::means_all(
+        "which of my nodes has the most free space"
+    ));
+    assert!(!settings::means_all("how much space do i have left"));
+    assert!(settings::speaks_of_room(
+        "whats taking up space on my drive"
+    ));
+    assert!(settings::speaks_of_room(
+        "my drive is almost full what do i do"
+    ));
+    assert!(!settings::speaks_of_room("i drive to work"));
+    assert!(settings::speaks_of_room("Wie viel Platz habe ich noch?"));
+    assert!(settings::speaks_of_load("why is my pc so slow"));
+    assert!(!settings::speaks_of_load("what is 7+8*2"));
     for (text, asks) in [
         ("is my disk full", true),
         ("how much space do i have left", true),
@@ -292,8 +370,15 @@ impl Eve {
                 let key = memory.say(eef, By::Person, value, &self.node, false)?;
                 self.told.insert(key);
                 self.trouble = None;
-                if let Some(yes) = mind::yes_or_no(value) {
-                    let asked = memory.asked_last().cloned().collect::<Vec<_>>();
+                let asked = memory.asked_last().cloned().collect::<Vec<_>>();
+                let turns_on = |wish: &Kept<Wish>| {
+                    let Wish::Change { change, .. } = &wish.is else {
+                        return false;
+                    };
+                    json!(change)["permission"]["on"] == true
+                };
+                let again = asked.iter().all(turns_on) && settings::turn_it_on(value);
+                if let Some(yes) = mind::yes_or_no(value).or(again.then_some(true)) {
                     if !asked.is_empty() {
                         return self.decided(eef, &memory, &asked, yes);
                     }
@@ -877,7 +962,7 @@ impl Eve {
             }
             return Ok(());
         }
-        self.begin(eef, memory, last.key.clone(), mind::HISTORY)
+        self.begin(eef, memory, last.key.clone(), mind::HISTORY, Again::First)
     }
 
     /// Where she is. Her own folder only when they ask for it, or a small model
@@ -909,12 +994,13 @@ impl Eve {
         memory: &Memory,
         key: String,
         history: usize,
+        again: Again,
     ) -> Result<(), String> {
         let now = clock::words(&*self.zone, (self.clock)());
         let left = clock::to_new_year(&*self.zone, (self.clock)());
         let now = format!("{now}, and New Year's Day is in {left} days");
         let nodes = self.watch.words((self.clock)());
-        let mut can = if self.uses.contains("jobs") {
+        let mut can = if self.uses.contains("jobs") && again != Again::NoTasks {
             // Not knowing it only means that she cannot offer it now.
             let open = eef.call("job.commands", json!({})).unwrap_or_default();
             tasks::open(&open, &nodes, &self.node)
@@ -929,7 +1015,7 @@ impl Eve {
                 can.tasks.retain(|task| task.sense().is_none());
             }
             can.retain(|can| !can.tasks.is_empty());
-        } else if self.uses.contains("settings") {
+        } else if self.uses.contains("settings") && again != Again::NoTasks {
             let settings = eef.call("settings.show", json!({})).unwrap_or_default();
             tasks::with_changes(&mut can, &settings, &nodes, &self.node);
             permissions = settings::now(&settings);
@@ -952,7 +1038,7 @@ impl Eve {
             history,
             can,
             facts: mind::chosen(memory).iter().map(|f| f.key.clone()).collect(),
-            again: false,
+            again: again != Again::First,
             sense: None,
             first: String::new(),
         });
@@ -1089,6 +1175,14 @@ impl Eve {
         let answered = result.is_ok();
         let result = result.and_then(|result| mind::understand(&result));
         match result {
+            Ok(thought)
+                if !thinking.again
+                    && (mind::gives_up(&thought.to_person, mind::newest(&memory))
+                        || mind::other_letters(&thought.to_person, mind::newest(&memory))) =>
+            {
+                let (key, history) = (thinking.key, thinking.history);
+                self.begin(eef, &memory, key, history, Again::NoTasks)
+            }
             Ok(thought) => {
                 self.trouble = None;
                 // Small models like to say things twice.
@@ -1110,6 +1204,7 @@ impl Eve {
                     memory.forget(eef, &old.note)?;
                 }
                 let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
+                let mut over = false;
                 let forgets = wishes
                     .iter()
                     .filter_map(|wish| match wish {
@@ -1145,6 +1240,7 @@ impl Eve {
                         }
                         memory.wish(eef, wish)?;
                     } else {
+                        over = true;
                         self.miss(eef, "routine", "the model gave a time that does not exist");
                     }
                 }
@@ -1217,7 +1313,12 @@ impl Eve {
                     }
                     Some("camera") => Some(Do::LookThroughCamera),
                     Some(_) => Some(Do::LookAtScreen),
-                    None if changes.is_empty() && may_want_a_look(words) => thought.looks(),
+                    None if changes.is_empty()
+                        && may_want_a_look(words)
+                        && !settings::speaks_of_room(words) =>
+                    {
+                        thought.looks()
+                    }
                     None => None,
                 };
                 let can = thinking.can.iter().find(|can| can.node == self.node);
@@ -1272,11 +1373,22 @@ impl Eve {
                 if place.is_some() {
                     tasks.clear();
                 }
-                let figures = if asks_figures(words)
-                    && (vague || !tasks.is_empty() || thought.wants_done(&memory))
-                {
+                // Hers are used when the model has none, or others than she has.
+                let figures = if asks_figures(words) {
+                    let all = settings::means_all(words) && other.is_none();
                     let at = other.or(nodes.iter().find(|(id, ..)| *id == self.node));
-                    at.and_then(|(_, name, how)| figures(name, how))
+                    let real = nodes
+                        .iter()
+                        .filter(|(id, ..)| all || at.is_some_and(|(at, ..)| at == id))
+                        .filter_map(|(_, name, how)| figures(name, how))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let use_them = all
+                        || vague
+                        || !tasks.is_empty()
+                        || thought.wants_done(&memory)
+                        || !same_figures(&thought.to_person, &real);
+                    Some(real).filter(|real| use_them && !real.is_empty())
                 } else {
                     None
                 };
@@ -1347,6 +1459,19 @@ impl Eve {
                         }
                     }
                 }
+                // What they want on another node never lands on this one.
+                if let Some((_, name, _)) = other
+                    && !tasks.is_empty()
+                    && tasks.iter().all(|task| task.node == self.node)
+                    && !nodes
+                        .iter()
+                        .any(|(id, name, _)| *id == self.node && names_node(words, name))
+                {
+                    tasks.clear();
+                    first = vec![format!(
+                        "I can't do that on {name}: it is not open to me there."
+                    )];
+                }
                 let first = first.join(" ");
                 // A small model often adds more to it, which nobody asked for.
                 match tasks.first().map(|task| task.what) {
@@ -1355,9 +1480,29 @@ impl Eve {
                     }
                     _ => tasks.retain(|task| task.what.sense().is_none()),
                 }
-                let mut say = mind::typed(&thought.to_person);
+                let mut say = mind::hers(&mind::typed(&thought.to_person), mind::newest(&memory));
+                if let Some(steps) = thought.steps(&memory) {
+                    say = steps.into();
+                }
                 say = mind::unlabelled(&say, memory.manner.as_deref());
+                if settings::speaks_of_room(words) && !mind::english(words) {
+                    // In another language the figures speak for themselves.
+                    let at = other.or(nodes.iter().find(|(id, ..)| *id == self.node));
+                    let real = at.and_then(|(_, name, how)| self::figures(name, how));
+                    if let Some(real) = real.filter(|real| !tells_room(&say, real)) {
+                        let wrong = say.contains(char::is_numeric);
+                        let extra = format!("({})", real.trim_end_matches('.'));
+                        say = if wrong {
+                            real
+                        } else {
+                            format!("{say} {extra}")
+                        };
+                    }
+                }
                 say = mind::named_plainly(&say, &memory, &thinking.facts);
+                if memory.routines.is_empty() && times.is_empty() {
+                    say = no_reminder(&say);
+                }
                 if !forgets.is_empty() {
                     // Exactly what goes, and that it has not gone yet.
                     let one = say.trim_end_matches(['?', '\u{ff1f}', '\u{61f}', ' ']);
@@ -1381,7 +1526,7 @@ impl Eve {
                            A password manager is the right place for it."
                             .into();
                 }
-                if thought.forgets_all(&wishes_kept) {
+                if thought.forgets_all(&wishes_kept, mind::newest(&memory)) {
                     // Never a question with nothing behind it.
                     self.sure = self.person.as_ref() == Some(&memory.person);
                     say = "To make me forget everything about you, press \"Forget everything\" at the \
@@ -1394,6 +1539,14 @@ impl Eve {
                 }
                 if let Some(later) = later {
                     say = later;
+                } else if over && times.is_empty() {
+                    say = "That time is over already. When should I say it instead?".into();
+                } else if !asked && thought.stops_nothing(&memory) && !memory.wishes.is_empty() {
+                    // What only waited for their yes.
+                    for wish in &memory.wishes {
+                        memory.forget(eef, &wish.note)?;
+                    }
+                    say = "Okay, I won't.".into();
                 } else if !asked && thought.stops_nothing(&memory) {
                     // Her question would have nothing behind it.
                     say = "There is nothing to stop: you have no routines now.".into();
@@ -1403,8 +1556,25 @@ impl Eve {
                     say = first;
                 } else if let Some(place) = place {
                     say = place;
+                } else if let Some(age) =
+                    mind::age(&memory, clock::year(&*self.zone, (self.clock)()))
+                {
+                    say = age;
                 } else if let Some(figures) = figures {
                     say = figures;
+                } else if tasks.is_empty()
+                    && !asked
+                    && settings::nearly_full(words)
+                    && let Some(real) = nodes
+                        .iter()
+                        .find(|(id, ..)| *id == self.node)
+                        .and_then(|(_, name, how)| self::figures(name, how))
+                    && (!say.contains(" free") || !say.contains(char::is_numeric))
+                {
+                    say = format!(
+                        "{real} Windows shows what takes the room under Settings > System > Storage; \
+                         \"Temporary files\" there is safe to clear."
+                    );
                 } else if tasks.is_empty() {
                     // A question back is the right answer when something is
                     // missing, such as where the file is.
@@ -1413,6 +1583,12 @@ impl Eve {
                         say = "I can't delete anything on your computers. Nothing was changed."
                             .into();
                     } else if thought.wants_done(&memory) && !asks {
+                        // It took a job for something that needs none, such as
+                        // writing a letter: once more without any.
+                        if !thinking.again && !asked {
+                            let (key, history) = (thinking.key, thinking.history);
+                            return self.begin(eef, &memory, key, history, Again::NoTasks);
+                        }
                         self.miss(eef, "task", "the model chose something that is not open");
                         say = "I did nothing. Either that is turned off for me there, or I got \
                                it wrong. Which computer, and what exactly?"
@@ -1430,6 +1606,7 @@ impl Eve {
                 } else {
                     say = format!("{first} {say}").trim().into();
                 }
+                say = mind::with_help(say, words);
                 let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
                 self.told.insert(key);
                 Ok(())
@@ -1438,15 +1615,18 @@ impl Eve {
                 self.miss(eef, "model.run", &why);
                 // Too much for a small model: once more with less of it.
                 if why.contains("context") && thinking.history > mind::HISTORY / 4 {
-                    return self.begin(eef, &memory, thinking.key, thinking.history / 3);
+                    return self.begin(
+                        eef,
+                        &memory,
+                        thinking.key,
+                        thinking.history / 3,
+                        Again::First,
+                    );
                 }
                 // A small model sometimes says nothing readable: ask it again.
                 if answered && !thinking.again {
-                    self.begin(eef, &memory, thinking.key, thinking.history)?;
-                    if let Some(thinking) = &mut self.thinking {
-                        thinking.again = true;
-                    }
-                    return Ok(());
+                    let (key, history) = (thinking.key, thinking.history);
+                    return self.begin(eef, &memory, key, history, Again::Same);
                 }
                 self.ask_others(eef, &memory, &thinking.key, &why)
             }

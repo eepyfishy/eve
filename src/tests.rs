@@ -1035,6 +1035,8 @@ fn eef_can_say_no_and_so_can_the_person() {
         task("read_file", "N1", "", ""),
     ] {
         here.press("say", "do it");
+        here.answer(wrong.clone());
+        // Asked once more without anything to do, it chose one again.
         here.answer(wrong);
         assert!(here.node.jobs.is_empty());
         assert!(!here.page().contains("I asked for it."), "no empty promise");
