@@ -537,7 +537,7 @@ fn a_node_without_a_model_lets_another_answer() {
     desk.news();
     assert!(desk.page().contains("Who is here?"));
     lap.press("say", "hello");
-    assert!(lap.node.asked.is_empty() && lap.page().contains("eefn modules permit"));
+    assert!(lap.node.asked.is_empty() && lap.page().contains("I can't think on this PC yet"));
     desk.news();
     assert_eq!(desk.node.asked.len(), 1);
     desk.answer(reply("Hi Mika"));
@@ -1063,7 +1063,7 @@ fn eef_can_say_no_and_so_can_the_person() {
     here.press("say", "and now?");
     let question = here.node.asked.last().unwrap().1.to_string();
     assert!(question.contains("You cannot do anything else yet") && !question.contains("N1"));
-    assert!(here.page().contains("modules permit eepyfishy.eve jobs"));
+    assert!(here.page().contains("do things you ask for"));
 }
 
 #[test]

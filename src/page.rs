@@ -22,10 +22,9 @@ fn view(badge: String, blocks: Vec<Value>) -> Value {
 /// Before she knows who uses this PC.
 pub fn who(names: &[(String, String)], new: bool) -> Value {
     let mut blocks = vec![json!({"type": "text",
-        "text": "Hi, I'm eve. I run on your own nodes all the time, remember what you tell me and \
-                 remind you of things. What I know about you is kept on \
-                 your nodes. The model I think with may be on another PC you chose, and that PC \
-                 can read what you write to me."})];
+        "text": "Hi, I'm eve. I live on your PC, remember what you tell me and remind you of things. \
+                 What I know about you is kept on your own PCs. If I think with the AI model of \
+                 a friend's PC, that PC can read what you write to me."})];
     if names.is_empty() || new {
         blocks.push(json!({"type": "ask", "name": "call-me",
             "label": "What should I call you?", "button": "That's me"}));
@@ -160,36 +159,30 @@ pub fn person(
         blocks.push(json!({"type": "heading", "text": "What I asked eef to do"}));
         blocks.push(json!({"type": "list", "items": items.collect::<Vec<_>>()}));
     }
-    for (what, how) in [
-        (
-            "models",
-            "I can't think on this node yet. To let me use its models, run this here:",
-        ),
-        (
-            "notices",
-            "I can't show notices on this node yet. To let me, run this here:",
-        ),
-        (
-            "status",
-            "I can't see how your nodes are yet. To let me, run this here:",
-        ),
-        (
-            "jobs",
-            "I can't ask eef to do things for you yet. To let me ask, run this here:",
-        ),
-        (
-            "settings",
-            "I can't change eef's permissions here when you ask me to. To let me, run this here:",
-        ),
-        (
-            "groups",
-            "I can't be in group chats with you and others here yet. To let me, run this here:",
-        ),
-    ] {
-        if !eve.uses.contains(what) {
-            let text = format!("{how} eefn modules permit eepyfishy.eve {what}");
-            blocks.push(json!({"type": "text", "quiet": true, "text": text}));
-        }
+    if !eve.uses.contains("models") {
+        blocks.push(json!({"type": "text",
+            "text": "I can't think on this PC yet, because I may not use an AI model here. You can allow it on \
+                     the Modules page."}));
+    }
+    let off: Vec<&str> = [
+        ("notices", "show notices on this screen"),
+        ("status", "see how your PCs are doing"),
+        ("jobs", "do things you ask for"),
+        ("settings", "change permissions when you ask"),
+        ("groups", "talk in group chats"),
+    ]
+    .into_iter()
+    .filter(|(what, _)| !eve.uses.contains(*what))
+    .map(|(_, does)| does)
+    .collect();
+    if let Some((last, rest)) = off.split_last() {
+        let all = if rest.is_empty() {
+            (*last).to_owned()
+        } else {
+            format!("{} or {last}", rest.join(", "))
+        };
+        blocks.push(json!({"type": "text", "quiet": true,
+            "text": format!("I may not {all} yet. You can change that on the Modules page.")}));
     }
     blocks.push(json!({"type": "heading", "text": "Routines"}));
     if memory.routines.is_empty() {
