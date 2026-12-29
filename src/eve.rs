@@ -1091,7 +1091,12 @@ impl Eve {
             &*self.zone,
         );
         match again {
-            Again::Knows => question = mind::plainly(memory),
+            Again::Knows => {
+                question = mind::plainly(memory);
+                if mind::asks_a_number(mind::newest(memory)) {
+                    mind::hint(&mut question, mind::ROUGHLY);
+                }
+            }
             Again::Moves => mind::hint(&mut question, mind::MOVES),
             _ if settings::asks_what_is_left(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::TALLY);
@@ -1254,14 +1259,14 @@ impl Eve {
         match result {
             Ok(thought)
                 if !thinking.again
-                    && (mind::gives_up(&thought.to_person, mind::newest(&memory))
+                    && (mind::knows_it(&memory, &thought.to_person)
                         || thought.leaves_out(&memory)
                         || thought.misses_time(&memory)
                         || mind::only_announces(&thought.to_person)
                         || mind::other_letters(&thought.to_person, mind::newest(&memory))) =>
             {
                 let (key, history) = (thinking.key, thinking.history);
-                let knows = mind::gives_up(&thought.to_person, mind::newest(&memory));
+                let knows = mind::knows_it(&memory, &thought.to_person);
                 let again = if knows { Again::Knows } else { Again::NoTasks };
                 self.begin(eef, &memory, key, history, again)
             }

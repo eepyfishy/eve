@@ -822,7 +822,9 @@ fn other_tongue(say: &str, words: &str) -> bool {
 /// once more it mostly knows.
 pub fn gives_up(say: &str, words: &str) -> bool {
     let (say, words) = (
-        say.to_lowercase().replace('\u{2019}', "'"),
+        say.to_lowercase()
+            .replace('\u{2019}', "'")
+            .replace("do not", "don't"),
         words.to_lowercase(),
     );
     // "anyway, how many people live there"
@@ -837,6 +839,24 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         words = rest.trim_start();
     }
     let words = words.to_owned();
+    // Their own plans are in no book: asked again, "whats coming up" got it
+    // "The Age of Enlightenment".
+    if ["coming up", "planned", "scheduled", "my plan"]
+        .iter()
+        .any(|plan| words.contains(plan))
+        || [
+            "your schedule",
+            "personal schedule",
+            "remind",
+            "calendar",
+            "what you tell me",
+            "you told me",
+        ]
+        .iter()
+        .any(|own| say.contains(own))
+    {
+        return false;
+    }
     let excuse = [
         "real-time",
         "that specific piece of information",
@@ -943,6 +963,67 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
 }
 
+/// Whether what she says she does not know is in books. Not what is theirs:
+/// asked again about their dog's age, she made one up.
+pub fn knows_it(memory: &Memory, say: &str) -> bool {
+    let words = newest(memory);
+    let lines = memory.facts.iter().chain(&memory.past);
+    let lines = lines.map(|fact| fact.is.text.as_str());
+    let said = memory.thread.iter().filter(|said| said.is.by == By::Person);
+    let said = said.map(|said| said.is.text.as_str());
+    gives_up(say, words) && !is_theirs(words, lines.chain(said.filter(|text| *text != words)))
+}
+
+/// Whether a question is about something they told her of.
+fn is_theirs<'a>(words: &str, told: impl Iterator<Item = &'a str>) -> bool {
+    const POINTS: [&str; 14] = [
+        "it", "its", "he", "she", "they", "him", "her", "his", "them", "their", "one", "again",
+        "our", "we",
+    ];
+    // Words that say nothing of what it is about.
+    const COMMON: [&str; 40] = [
+        "the", "are", "and", "for", "how", "who", "was", "were", "did", "has", "had", "can", "you",
+        "not", "but", "all", "what", "whats", "when", "where", "which", "why", "does", "have",
+        "many", "much", "long", "old", "big", "far", "that", "this", "there", "about", "from",
+        "with", "people", "live", "city", "year",
+    ];
+    let split = |text: &str| {
+        let text = text.to_lowercase().replace(['\'', '\u{2019}'], "");
+        let parts = text.split(|c: char| !c.is_alphanumeric());
+        parts.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let asked = split(words);
+    if asked.iter().any(|word| POINTS.contains(&word.as_str())) {
+        return true;
+    }
+    let about = |word: &&String| word.chars().count() > 2 && !COMMON.contains(&word.as_str());
+    let about = asked.iter().filter(about).collect::<Vec<_>>();
+    told.into_iter()
+        .any(|line| split(line).iter().any(|word| about.contains(&word)))
+}
+
+#[cfg(test)]
+#[test]
+fn what_is_theirs_is_not_looked_up() {
+    let told = ["Has a dog named Bruno", "my cat is called miso, shes 4"];
+    let theirs = |words: &str| is_theirs(words, told.into_iter());
+    for words in [
+        "how old is bruno",
+        "when is it again",
+        "how old is the cat",
+        "where does she live",
+    ] {
+        assert!(theirs(words), "{words}");
+    }
+    for words in [
+        "how many people live in lima",
+        "who won the 1998 world cup",
+        "how old is the eiffel tower",
+    ] {
+        assert!(!theirs(words), "{words}");
+    }
+}
+
 /// "Here is a draft for your email." and nothing after it.
 pub fn only_announces(say: &str) -> bool {
     let say = say.trim().to_lowercase().replace('\u{2019}', "'");
@@ -1007,6 +1088,10 @@ fn what_anyone_knows_is_asked_again() {
         "I don't have access to live sports scores or historical event results like that.",
         "who won the 1998 world cup"
     ));
+    assert!(gives_up(
+        "I do not have that specific demographic data readily available.",
+        "how many people live in lima"
+    ));
     assert!(!gives_up(
         "I don't have access to live sports scores.",
         "who won the match"
@@ -1018,6 +1103,10 @@ fn what_anyone_knows_is_asked_again() {
         "tell me my reminders"
     ));
     assert!(!gives_up("See a doctor right away.", "my chest hurts"));
+    assert!(!gives_up(
+        "I don't have access to your personal schedule or future events outside of what you tell me here.",
+        "whats coming up"
+    ));
     assert!(gives_up(no, "anyway, how many people live in that city"));
     assert!(gives_up(
         "It really depends on the cat's care. Do you have any pets?",
@@ -2959,6 +3048,20 @@ pub const TALLY: &str = "for sum, go back to where this began in the talk and ta
     what they had or got, then minus each thing they spent or gave away, then plus each thing they found or got \
     since. Say that result: it is what they have now, not what they spent. If they never said what they had at \
     first, say what you can't know.";
+
+/// Without it, she said twice that she has no data on a city's people.
+pub const ROUGHLY: &str = "start with your best rough number, such as \"About twelve\". One from some years ago \
+    is fine.";
+
+pub fn asks_a_number(words: &str) -> bool {
+    let words = words.to_lowercase();
+    [
+        "many", "much", "long", "old", "far", "big", "tall", "deep", "high", "fast",
+    ]
+    .iter()
+    .any(|what| words.contains(&format!("how {what}")))
+        || words.contains("population")
+}
 
 /// A note beside the question: far above it, a small model overlooks it.
 pub fn hint(question: &mut Value, note: &str) {
