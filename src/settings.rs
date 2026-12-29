@@ -516,6 +516,9 @@ pub fn reckons(words: &str) -> bool {
         || says(&[
             "how much",
             "how many",
+            "there and back",
+            "round trip",
+            "both ways",
             "in total",
             "altogether",
             "is left",
@@ -531,6 +534,37 @@ pub fn reckons(words: &str) -> bool {
             "cu\u{e1}nt",
             "quant",
         ])
+}
+
+/// Whether they ask what they have after some things came and went. A small
+/// model then adds up what was spent and forgets what there was at first.
+pub fn asks_what_is_left(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let left = [
+        "have now",
+        "do i have",
+        "have left",
+        "is left",
+        "are left",
+        "left now",
+        "still have",
+        "how much now",
+        "so how much",
+        "how much is it now",
+        "how many now",
+        "do i still",
+    ];
+    // "how many meetings do i have" is about their plans.
+    reckons(&low) && left.iter().any(|part| low.contains(part))
+}
+
+#[test]
+fn knows_when_something_is_left() {
+    assert!(asks_what_is_left("and a shirt for 18, what do i have now"));
+    assert!(asks_what_is_left("found 5 in my jacket, so how much now"));
+    assert!(asks_what_is_left("how much is left"));
+    assert!(!asks_what_is_left("what do i have now"));
+    assert!(!asks_what_is_left("how much is 3 kg of flour"));
 }
 
 #[test]

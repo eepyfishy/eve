@@ -43,10 +43,15 @@ pub struct Thought {
     pub routines: Vec<Suggested>,
     pub stop_routines: Vec<String>,
     pub tasks: Vec<Chosen>,
+    // By itself, a model takes "to_person" for a question about who it is for.
+    #[serde(alias = "answer")]
     pub to_person: String,
     /// What to look at now for the answer: "camera", "screen" or "no".
     #[serde(default)]
     pub look: String,
+    /// The steps of a sum, when her answer takes one.
+    #[serde(default)]
+    pub sum: String,
 }
 
 /// What she can look at, as the model calls it.
@@ -820,6 +825,18 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         say.to_lowercase().replace('\u{2019}', "'"),
         words.to_lowercase(),
     );
+    // "anyway, how many people live there"
+    let mut words = words.trim();
+    while let Some((first, rest)) = words.split_once(' ')
+        && [
+            "anyway", "and", "so", "ok", "okay", "but", "hey", "then", "also", "btw", "hm", "hmm",
+            "well",
+        ]
+        .contains(&first.trim_matches([',', '.', '!']))
+    {
+        words = rest.trim_start();
+    }
+    let words = words.to_owned();
     let excuse = [
         "real-time",
         "that specific piece of information",
@@ -833,6 +850,11 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         "search engine",
         "have that specific date",
         "i can't suggest",
+        "constantly being updated",
+        "constantly changing",
+        "have the exact count",
+        "is a complicated topic",
+        "is a complex topic",
     ];
     let mut parts = words.split(|c: char| !c.is_alphanumeric());
     // Who won in 1998 is no news.
@@ -897,7 +919,9 @@ pub fn gives_up(say: &str, words: &str) -> bool {
     // "do fish sleep"
     let first = words.split_whitespace().next().unwrap_or_default();
     let asks = asked(&words) || ["is", "are", "was", "were", "do", "does", "did"].contains(&first);
-    how || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
+    how || gives_up_abroad(&say, &words)
+        || !live && vague(&say, &words)
+        || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
 }
 
 /// "Here is a draft for your email." and nothing after it.
@@ -945,6 +969,22 @@ fn what_anyone_knows_is_asked_again() {
         "I don't have specific records on that. I can tell you about the war.",
         "who was us president at the end"
     ));
+    let many = "Saturn has many moons, and the count is quite high.";
+    assert!(gives_up(many, "how many moons does saturn have"));
+    assert!(!gives_up(
+        "It has eight.",
+        "how many legs does a spider have"
+    ));
+    assert!(!gives_up("You haven't told me.", "when was the party"));
+    assert!(gives_up(no, "anyway, how many people live in that city"));
+    assert!(gives_up(
+        "It really depends on the cat's care. Do you have any pets?",
+        "how long do cats live"
+    ));
+    assert!(!gives_up("Quite a few.", "how many are in my list"));
+    let german = "Ich wei\u{df} es nicht, aber es ist eine gro\u{df}e Stadt.";
+    assert!(gives_up(german, "wie viele einwohner hat berlin"));
+    assert!(!gives_up(german, "wie hei\u{df}t meine katze"));
     let kind = "I don't have that kind of specific population data.";
     assert!(gives_up(kind, "how many people live in that city"));
     assert!(!gives_up(kind, "how many people live in my house"));
@@ -2276,7 +2316,8 @@ fn notes(memory: &Memory) -> String {
         notes.push_str(
             "- sum: when your answer takes a sum, write it here first with every figure and unit from the \
              talk, step by step, such as \"3 * 25 cents = 75 cents; 2.00 - 0.75 = 1.25\", and then say its \
-             result in figures. Otherwise leave it empty.\n",
+             result in figures. What they have now or have left begins with what they had or got first, less \
+             what they spent. Otherwise leave it empty.\n",
         );
     }
     if let Some(count) = crate::settings::letters_in(words) {
@@ -2744,14 +2785,138 @@ pub fn question(
         "waited_for": true, "schema": schema(memory, can)})
 }
 
-/// For the second try, after she said that she has no data on something.
-pub const COMMON: &str = "this is common knowledge that you learned from books. Answer it now in one or \
-    two sentences with the name, the year or the number, roughly if you are not sure. Do not say that \
-    you lack data and do not offer another topic.";
+/// For the second try, after she said that she has no data on something anyone
+/// well read knows. Short and without the rest: under all of that, a small
+/// model stays with its excuse.
+pub fn plainly(memory: &Memory) -> Value {
+    let system = format!(
+        "You are {her}, a well-read friend of {name}, in a chat with them. Answer their newest message from what \
+         you learned from books, in the language they write in, in one or two short sentences, or in a few short \
+         steps when they ask how something is done. Give the name, the year or the number itself, roughly if you \
+         are not sure. Never say that you lack data or that it changes, and do not offer another topic. Only \
+         what could hurt somebody you decline, kindly. No emoji, no lists with signs.",
+        her = memory.her(),
+        name = memory.name,
+    );
+    let mut messages: Vec<(&str, String)> = Vec::new();
+    let from = memory.thread.len().saturating_sub(6);
+    for said in memory.thread.iter().skip(from) {
+        let role = match said.is.by {
+            By::Person => "user",
+            By::Eve => "assistant",
+        };
+        let words = said.is.brief.as_ref().unwrap_or(&said.is.text);
+        match messages.last_mut() {
+            Some((last, text)) if *last == role => {
+                text.push('\n');
+                text.push_str(words);
+            }
+            None if role == "assistant" => {}
+            _ => messages.push((role, words.clone())),
+        }
+    }
+    let system = [("system", system)];
+    let messages = system
+        .into_iter()
+        .chain(messages)
+        .map(|(role, content)| json!({"role": role, "content": content}))
+        .collect::<Vec<_>>();
+    json!({"messages": messages, "max_tokens": 400, "thinking": false, "waited_for": true,
+        "schema": {"type": "object", "additionalProperties": false, "required": ["answer"],
+            "properties": {"answer": {"type": "string"}}}})
+}
+
+/// The same in other languages: "Wie viele Einwohner hat Berlin" - "Das wei\u{df} ich nicht."
+fn gives_up_abroad(say: &str, words: &str) -> bool {
+    let excuse = [
+        "ich wei\u{df} es nicht",
+        "ich wei\u{df} das leider nicht",
+        "ich wei\u{df} es leider nicht",
+        "das wei\u{df} ich",
+        "no lo s\u{e9}",
+        "no tengo informaci",
+        "je ne sais pas",
+        "je n'ai pas",
+        "non lo so",
+        "n\u{e3}o sei",
+    ];
+    let wants = [
+        "wie ",
+        "wann ",
+        "wer ",
+        "was ",
+        "wo ",
+        "welche",
+        "cu\u{e1}nt",
+        "cuant",
+        "cu\u{e1}ndo",
+        "cuando ",
+        "qui\u{e9}n",
+        "quien ",
+        "quand ",
+        "qui ",
+        "combien",
+        "quel",
+        "quanto",
+        "quanti",
+        "quante",
+        "quando ",
+        "chi ",
+        "quem ",
+        "quantos",
+        "quantas",
+    ];
+    let words = words.trim_start_matches(['\u{bf}', ' ']);
+    // About themselves nobody can have read.
+    let own = [
+        "ich", "mein", "meine", "wir", "mi", "mis", "yo", "mon", "ma", "je", "mio", "mia", "meu",
+        "minha",
+    ];
+    excuse.iter().any(|part| say.starts_with(part))
+        && wants.iter().any(|want| words.starts_with(want))
+        && count(words, &own) == 0
+}
+
+/// "How many moons does Saturn have" - "Many." The figure itself is missing.
+fn vague(say: &str, words: &str) -> bool {
+    const FIGURES: [&str; 24] = [
+        "zero", "none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "hundred",
+        "thousand", "million", "billion", "never",
+    ];
+    let wants = [
+        "how many ",
+        "hwo many ",
+        "how far ",
+        "how tall ",
+        "how big ",
+        "how high ",
+        "how deep ",
+        "how fast ",
+        "how long do ",
+        "how long does ",
+        "when did ",
+        "when was ",
+        "when were ",
+        "what year ",
+    ];
+    let count = |list: &[&str]| count(say, list);
+    wants.iter().any(|want| words.starts_with(want))
+        && !say.contains(|c: char| c.is_numeric())
+        && count(&FIGURES) == 0
+        // "You haven't told me when it is." is about them.
+        && !say.split(['.', '!', '?']).next().is_some_and(|first| self::count(first, &["you", "your", "me"]) > 0)
+}
 
 /// For the second try, after it stopped a reminder that only gets another time.
 pub const MOVES: &str = "they want the reminder that waits for their yes, only changed. Put the whole \
     reminder with what they changed in routines, and ask whether it is right so.";
+
+/// When they ask what is left of something.
+pub const TALLY: &str = "for sum, go back to where this began in the talk and take only figures they wrote: first \
+    what they had or got, then minus each thing they spent or gave away, then plus each thing they found or got \
+    since. Say that result: it is what they have now, not what they spent. If they never said what they had at \
+    first, say what you can't know.";
 
 /// A note beside the question: far above it, a small model overlooks it.
 pub fn hint(question: &mut Value, note: &str) {

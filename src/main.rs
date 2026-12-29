@@ -11,6 +11,7 @@ mod mind;
 mod name;
 mod page;
 mod settings;
+mod sums;
 mod tasks;
 #[cfg(test)]
 mod tests;

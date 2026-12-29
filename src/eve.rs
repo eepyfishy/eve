@@ -12,7 +12,7 @@ use crate::settings::{
 };
 use crate::tasks::{self, Can, Do, Job, Task};
 use crate::watch::{KINDS, Watch};
-use crate::{habits, mind, name, page};
+use crate::{habits, mind, name, page, sums};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -61,6 +61,8 @@ pub struct Eve {
     /// When she tries again by herself, and how often she did.
     later: Option<i64>,
     tries: usize,
+    /// Whether eefn takes a temperature with a question.
+    steady: bool,
     /// The person pressed "forget everything about me" once.
     pub sure: bool,
     pub new_name: bool,
@@ -263,6 +265,7 @@ impl Eve {
             trouble: None,
             later: None,
             tries: 0,
+            steady: true,
             sure: false,
             new_name: false,
             told: BTreeSet::new(),
@@ -1088,9 +1091,15 @@ impl Eve {
             &*self.zone,
         );
         match again {
-            Again::Knows => mind::hint(&mut question, mind::COMMON),
+            Again::Knows => question = mind::plainly(memory),
             Again::Moves => mind::hint(&mut question, mind::MOVES),
+            _ if settings::asks_what_is_left(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::TALLY);
+            }
             _ => {}
+        }
+        if self.steady && (again == Again::Knows || settings::reckons(mind::newest(memory))) {
+            question["temperature"] = json!(0.2);
         }
         let id = eef.begin("model.run", question)?;
         self.thinking = Some(Thinking {
@@ -1256,6 +1265,11 @@ impl Eve {
             }
             Ok(mut thought) => {
                 thought.keep_allergy(mind::newest(&memory));
+                let words = mind::newest(&memory);
+                let asks = words.contains('?')
+                    || mind::asked(words)
+                    || settings::reckons(words) && words.contains(|c: char| c.is_ascii_digit());
+                thought.to_person = sums::settled(&thought.to_person, &thought.sum, asks);
                 self.trouble = None;
                 // Small models like to say things twice.
                 let facts = thought.facts(&memory);
@@ -1705,6 +1719,12 @@ impl Eve {
                     self.tell(eef, &memory.person, &say)?;
                 }
                 Ok(())
+            }
+            // An eefn before 0.5.0-alpha.83, here or where the model is.
+            Err(why) if self.steady && why.contains("`temperature`") => {
+                self.steady = false;
+                let (key, history) = (thinking.key, thinking.history);
+                self.begin(eef, &memory, key, history, Again::First)
             }
             Err(why) => {
                 // Once for all the times she tries.

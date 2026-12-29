@@ -667,6 +667,19 @@ fn what_a_model_gets_wrong_does_no_harm() {
         "numbers that mean nothing are nothing"
     );
 
+    // An older eefn does not know how freely a model may answer.
+    here.press("say", "what is 12 times 3");
+    let (id, asked) = here.node.asked.last().unwrap().clone();
+    assert_eq!(asked["temperature"], 0.2);
+    let why = "unknown field `temperature`, expected one of `messages`, `schema`";
+    here.hear(json!({"id": id, "error": why}));
+    let (_, asked) = here.node.asked.last().unwrap().clone();
+    assert_eq!(asked["temperature"], Value::Null);
+    let mut wrong = reply("Trettiofem.");
+    wrong["sum"] = json!("12 * 3 = 36");
+    here.answer(wrong);
+    assert!(here.page().contains("36.") && !here.page().contains("Trettiofem"));
+
     // More written while she thinks: she answers all of it, once.
     here.press("say", "one");
     here.press("say", "two");
