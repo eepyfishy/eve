@@ -1093,9 +1093,70 @@ pub fn named_plainly(say: &str, memory: &Memory, listed: &[String]) -> String {
     plain
 }
 
+/// "knowing what it *does*": the page shows such stars as they are. Sums,
+/// file names like *.txt and code keep theirs.
+fn unstarred(say: &str) -> String {
+    if !say.contains('*') || say.contains('`') {
+        return say.into();
+    }
+    let (mut plain, mut rest) = (String::new(), say);
+    while let Some(at) = rest.find('*') {
+        let (before, from) = rest.split_at(at);
+        plain += before;
+        let inside = from.trim_start_matches('*');
+        let stars = from.len() - inside.len();
+        let mark = &from[..stars];
+        let opens = !plain.ends_with(char::is_alphanumeric)
+            && inside.starts_with(|c: char| !c.is_whitespace());
+        let end = inside.find(mark).filter(|end| {
+            let after = &inside[end + stars..];
+            opens
+                && stars <= 3
+                && *end > 0
+                && !inside[..*end].contains('\n')
+                && !inside[..*end].ends_with(char::is_whitespace)
+                && !after.starts_with(|c: char| c.is_alphanumeric() || c == '*')
+        });
+        match end {
+            Some(end) => {
+                plain += &inside[..end];
+                rest = &inside[end + stars..];
+            }
+            None => {
+                plain += mark;
+                rest = inside;
+            }
+        }
+    }
+    plain + rest
+}
+
+#[cfg(test)]
+#[test]
+fn stars_around_words_go() {
+    for (text, is) in [
+        (
+            "what it *does* helps, not what it *is*.",
+            "what it does helps, not what it is.",
+        ),
+        ("**Friday** at 9", "Friday at 9"),
+        ("***now***", "now"),
+        ("2*3*4 = 24", "2*3*4 = 24"),
+        ("2 * 3 * 4", "2 * 3 * 4"),
+        ("*.txt and *.md", "*.txt and *.md"),
+        ("* one\n* two", "* one\n* two"),
+        ("use `*p*`", "use `*p*`"),
+        ("a star *", "a star *"),
+        ("**", "**"),
+    ] {
+        assert_eq!(unstarred(text), is, "{text}");
+    }
+}
+
 /// Without the signs for typesetting that models write sums with. The page
 /// shows plain words. JSON may have taken the beginning of one for a tab.
 pub fn typed(say: &str) -> String {
+    let say = &unstarred(say);
     const SIGNS: [(&str, &str); 18] = [
         ("\\times", "\u{d7}"),
         ("\times", "\u{d7}"),
