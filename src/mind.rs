@@ -918,8 +918,27 @@ pub fn gives_up(say: &str, words: &str) -> bool {
             .any(|no| say.starts_with(no));
     // "do fish sleep"
     let first = words.split_whitespace().next().unwrap_or_default();
-    let asks = asked(&words) || ["is", "are", "was", "were", "do", "does", "did"].contains(&first);
-    how || gives_up_abroad(&say, &words)
+    // Also "who won": what she says is an excuse, so it was a question.
+    let asks = asked(&words)
+        || [
+            "is", "are", "was", "were", "do", "does", "did", "who", "what", "when", "where",
+            "which", "how", "why", "should",
+        ]
+        .contains(&first);
+    // "I don't have any specific information on falcons", also when they speak
+    // of themselves. Not "medical expertise": asked again, it said that 39 degrees
+    // is normal.
+    let modest = say.contains("i don't have ")
+        && (asks && say.contains("specific advice")
+            || ["explain ", "tell me ", "describe "]
+                .iter()
+                .any(|ask| words.starts_with(ask))
+                && !words
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "my")
+                && say.contains(" specific "));
+    how || modest
+        || gives_up_abroad(&say, &words)
         || !live && vague(&say, &words)
         || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
 }
@@ -976,6 +995,29 @@ fn what_anyone_knows_is_asked_again() {
         "how many legs does a spider have"
     ));
     assert!(!gives_up("You haven't told me.", "when was the party"));
+    assert!(!gives_up(
+        "I don't have medical expertise, so I can't say for sure. You should check with a doctor.",
+        "is 39 celsius a fever"
+    ));
+    assert!(gives_up(
+        "I don't have specific advice on sleep schedules.",
+        "so when should i sleep"
+    ));
+    assert!(gives_up(
+        "I don't have access to live sports scores or historical event results like that.",
+        "who won the 1998 world cup"
+    ));
+    assert!(!gives_up(
+        "I don't have access to live sports scores.",
+        "who won the match"
+    ));
+    let falcons = "I don't have any specific information on falcons right now.";
+    assert!(gives_up(falcons, "explain falcons to me"));
+    assert!(!gives_up(
+        "I don't have any specific reminders for you.",
+        "tell me my reminders"
+    ));
+    assert!(!gives_up("See a doctor right away.", "my chest hurts"));
     assert!(gives_up(no, "anyway, how many people live in that city"));
     assert!(gives_up(
         "It really depends on the cat's care. Do you have any pets?",

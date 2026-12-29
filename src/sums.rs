@@ -62,7 +62,7 @@ enum Part {
 }
 
 /// "1,250.50" and "1.250,50" both, and "2,5" as two and a half.
-fn figure_of(text: &str) -> Option<f64> {
+pub fn figure_of(text: &str) -> Option<f64> {
     let last = text.rfind(['.', ',']);
     let Some(last) = last else {
         return text.parse().ok();

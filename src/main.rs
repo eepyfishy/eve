@@ -15,6 +15,7 @@ mod sums;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod units;
 mod watch;
 
 fn main() {
