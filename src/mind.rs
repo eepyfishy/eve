@@ -879,6 +879,13 @@ pub fn gives_up(say: &str, words: &str) -> bool {
         "search engine",
         "have that specific date",
         "i can't suggest",
+        "i have no idea why",
+        "i have no idea how",
+        "i have no idea what",
+        "not really into giving",
+        "not really good at",
+        "not good at",
+        "can't know what you",
         "constantly being updated",
         "constantly changing",
         "have the exact count",
@@ -1229,6 +1236,10 @@ fn what_anyone_knows_is_asked_again() {
         "how long do cats live"
     ));
     assert!(!gives_up("Quite a few.", "how many are in my list"));
+    assert!(gives_up(
+        "I have no idea why they do that.",
+        "why do cats purr"
+    ));
     assert!(gives_up(
         "Since I can only operate here, I don't have suggestions for physical activities.",
         "something i can do outside"
@@ -2477,6 +2488,70 @@ pub fn day_of(say: &str, when: &When, zone: &dyn Zone, now: i64) -> Option<Strin
         0 if says => Some(format!("today {}", when.at)),
         1 if !says => Some(format!("tomorrow {}", when.at)),
         _ => None,
+    }
+}
+
+/// The days they name and nothing else of a time, as in "only on weekdays".
+fn only_days(words: &str) -> Vec<String> {
+    let low = words.to_lowercase();
+    if low.contains(|c: char| c.is_ascii_digit())
+        || ["not ", "except", "without", "n't", "no "]
+            .iter()
+            .any(|no| low.contains(no))
+    {
+        return vec![];
+    }
+    let words = low.split(|c: char| !c.is_alphabetic()).collect::<Vec<_>>();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    let all = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let named: [&[&str]; 7] = [
+        &["monday", "mondays"],
+        &["tuesday", "tuesdays"],
+        &["wednesday", "wednesdays"],
+        &["thursday", "thursdays"],
+        &["friday", "fridays"],
+        &["saturday", "saturdays"],
+        &["sunday", "sundays"],
+    ];
+    let week = has(&["weekday", "weekdays", "workdays"]);
+    let end = has(&["weekend", "weekends"]);
+    let days = all.iter().enumerate();
+    let days = days.filter(|(at, _)| week && *at < 5 || end && *at > 4 || has(named[*at]));
+    days.map(|(_, day)| (*day).to_owned()).collect()
+}
+
+/// They gave other days for a routine, and the model only stops it: then it is
+/// the same one on those days.
+pub fn on_other_days(memory: &Memory, wishes: &mut Vec<Wish>) {
+    let days = only_days(newest(memory));
+    let [Wish::StopRoutine { note, .. }] = &wishes[..] else {
+        return;
+    };
+    if days.is_empty() || !changes(newest(memory)) {
+        return;
+    }
+    let Some(kept) = memory.routines.iter().find(|kept| kept.note == *note) else {
+        return;
+    };
+    let mut routine = kept.is.clone();
+    (routine.when.days, routine.when.date) = (days, String::new());
+    wishes.push(Wish::Routine { routine });
+}
+
+#[test]
+fn days_alone_are_known() {
+    assert_eq!(
+        only_days("only on weekdays"),
+        ["mon", "tue", "wed", "thu", "fri"]
+    );
+    assert_eq!(only_days("just on mondays and fridays pls"), ["mon", "fri"]);
+    for words in [
+        "not on mondays",
+        "only on monday at 9",
+        "make it earlier",
+        "except sundays",
+    ] {
+        assert!(only_days(words).is_empty(), "{words}");
     }
 }
 
@@ -3784,6 +3859,18 @@ pub const FREE: &str = "this is about you, not about a PC. Say both in one short
 pub const MAKER: &str = "say both, briefly: nothing they write is sent to eepyfishy, who makes you, it stays on the \
     nodes. But who owns a node that thinks for you or shares your memory can read it, also if that is eepyfishy.";
 
+/// Who can read what they write.
+pub const DATA: &str = "say it briefly and exactly so: what they write stays on the nodes and goes to no company. Who \
+    can read it: whoever uses this Windows account, and the owner of a node that thinks for you or shares your memory.";
+
+/// She said that she can't play.
+pub const PLAY: &str = "you can play this right here by writing, so start now with your first move and no more \
+    questions about whether to. In 20 questions they think of something and you ask, one yes or no question at a \
+    time. A riddle, quiz or dare you make up yourself.";
+
+pub const QUIET: &str =
+    "they want you to be quiet. Say only a word or two, such as Okay, and ask nothing.";
+
 /// Somebody new, who asks what they are looking at.
 pub const MEET: &str = "they just met you and mean you, so answer that and don't only greet them. Say that you \
     are eve, an AI that lives on their own \
@@ -3838,6 +3925,7 @@ pub fn work_out(memory: &Memory) -> Value {
     let mut question = plainly_from(memory, 16);
     question["messages"][0]["content"] = json!(
         "Work out the newest message for yourself, with what was said before. Go step by step, short. \
+         A total has every part in it, such as the tip or the shipping. \
          Things that are ready at the same time run side by side: each starts at that time less its own \
          minutes, as late as it can, never one after the other. Before a shift, a flight or a meeting means before it starts. A break inside a shift does not move its end. Check it, and end with one line that has every part \
          of the answer: Result: ..."

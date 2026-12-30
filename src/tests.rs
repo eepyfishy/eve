@@ -623,6 +623,10 @@ fn what_is_plain_starts_changes_and_stops_at_once() {
     let questions = here.node.asked.len();
     here.answer(stop.clone());
     assert_eq!(here.node.asked.len(), questions + 1, "asked once more");
+    here.answer(stop.clone());
+    assert!(here.page().contains("Every Monday at 10:00") && wakes() == 1);
+    here.press("say", "make it something else");
+    here.answer(stop.clone());
     here.answer(stop);
     let page = here.page();
     assert!(page.contains("I have not changed it") && !page.contains("Waiting for your yes"));

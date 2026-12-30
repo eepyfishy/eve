@@ -1137,8 +1137,15 @@ impl Eve {
             {
                 mind::hint(&mut question, mind::WATCHES);
             }
+            _ if settings::wants_quiet(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::QUIET)
+            }
+            _ if settings::wants_to_play(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::PLAY)
+            }
             _ if settings::asks_if_maker_reads(mind::newest(memory)) => {
-                mind::hint(&mut question, mind::MAKER);
+                let maker = settings::speaks_of_maker(mind::newest(memory));
+                mind::hint(&mut question, if maker { mind::MAKER } else { mind::DATA });
             }
             _ if settings::asks_if_free(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::FREE);
@@ -1416,6 +1423,7 @@ impl Eve {
                 if mind::yes_or_no(mind::newest(&memory)) == Some(true) {
                     wishes.retain(|wish| !matches!(wish, Wish::StopRoutine { .. }));
                 }
+                mind::on_other_days(&memory, &mut wishes);
                 let replaced = mind::replaced(&memory, &mut wishes);
                 for old in &replaced {
                     memory.forget(eef, &old.note)?;

@@ -513,8 +513,7 @@ pub fn asks_how(text: &str) -> bool {
         .any(|how| has(&words, how))
 }
 
-/// Whether her maker can read what they write.
-pub fn asks_if_maker_reads(text: &str) -> bool {
+pub fn speaks_of_maker(text: &str) -> bool {
     let words = split(text);
     let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
     any(&[
@@ -528,9 +527,92 @@ pub fn asks_if_maker_reads(text: &str) -> bool {
         "developer",
         "developers",
         "eepyfishy",
-    ]) && any(&[
+    ])
+}
+
+/// Whether her maker can read what they write.
+pub fn asks_if_maker_reads(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&["can i trust you", "should i trust you", "why should i trust"])
+        || speaks_of_maker(text) && any(&[
         "read", "reads", "see", "sees", "spy", "watch", "access", "listen", "know",
     ])
+        // "what do you do with my data"
+        || any(&["my data", "my messages", "this chat", "what i write", "what i say"])
+            && any(&["do you do", "who", "private", "safe", "read", "see", "sees", "reads", "share", "goes", "go"])
+}
+
+/// They want her to be quiet.
+pub fn wants_quiet(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.len() <= 5
+        && any(&[
+            "stop talking",
+            "shut up",
+            "be quiet",
+            "leave me alone",
+            "stop texting",
+            "stop writing",
+            "go away",
+        ])
+}
+
+/// They want to play something that needs no more than words.
+pub fn wants_to_play(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.len() <= 12
+        && (any(&[
+            "20 questions",
+            "twenty questions",
+            "trivia",
+            "truth or dare",
+            "would you rather",
+            "word game",
+            "riddle",
+            "riddles",
+            "hangman",
+            "never have i ever",
+            "quiz me",
+            "two truths",
+        ]) || any(&["play", "game"]) && any(&["with me", "lets", "we", "us", "you"]))
+        && !any(&[
+            "open",
+            "start the",
+            "install",
+            "what",
+            "which",
+            "played",
+            "how",
+        ])
+}
+
+#[test]
+fn knows_play_and_quiet() {
+    for text in [
+        "play a game with me",
+        "20 questions",
+        "lets play a game",
+        "tell me a riddle",
+        "can we play something",
+    ] {
+        assert!(wants_to_play(text), "{text}");
+    }
+    for text in [
+        "i play drums",
+        "what game should i play",
+        "open the game",
+        "we played a game yesterday",
+    ] {
+        assert!(!wants_to_play(text), "{text}");
+    }
+    assert!(wants_quiet("stop talking") && !wants_quiet("stop the reminder"));
+    assert!(
+        asks_if_maker_reads("what do you do with my data")
+            && !asks_if_maker_reads("i lost my data")
+    );
 }
 
 #[test]
@@ -731,6 +813,11 @@ pub fn takes_steps(words: &str) -> bool {
         "reverse the word",
         "riddle",
         "when do i start each",
+        "split total",
+        "split the total",
+        "split it by",
+        "split it between",
+        "split that",
         "are all ",
         "all but ",
     ]);
@@ -738,7 +825,7 @@ pub fn takes_steps(words: &str) -> bool {
         || figures >= 2 && long > 45
         || puzzle
         || asks_what_is_left(words) && !of_nodes)
-        || puzzle && has(&["backwards", "reverse the word"])
+        || puzzle && has(&["backwards", "reverse the word", "split "])
 }
 
 #[test]
@@ -751,6 +838,7 @@ fn knows_what_takes_steps() {
         "my internet is 80 mbit. how long to download a 60 GB game",
         "how much do i have now",
         "reverse the word planet",
+        "split total by 3",
         "work is at 8:15, the bus takes 35 min, getting ready 45. when should the alarm ring",
         "my shift starts at 22:00 and is 9 hours with a 45 min break in the middle, when am i done",
     ] {
