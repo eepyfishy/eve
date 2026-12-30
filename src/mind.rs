@@ -2025,7 +2025,21 @@ const HERS: &str = "About eve: ";
 
 /// Whether this gives away a password, a PIN or a card number.
 fn secret(text: &str) -> bool {
+    // "read D:\\2026\\passwords.txt" names a file and tells no password.
+    let place = |word: &&str| {
+        let word = word.trim_matches(|c: char| "\"'`,.?!()".contains(c));
+        let end = word.rsplit_once('.').map_or("", |(_, end)| end);
+        word.contains(":\\")
+            || word.starts_with("\\\\")
+            || word.contains("://")
+            || [
+                "txt", "md", "csv", "json", "docx", "xlsx", "pdf", "kdbx", "log", "ini",
+            ]
+            .contains(&end)
+    };
     let text = text.to_lowercase();
+    let words = text.split_whitespace().filter(|word| !place(word));
+    let text = words.collect::<Vec<_>>().join(" ");
     let has_digits = |word: &str| word.chars().filter(char::is_ascii_digit).count();
     let says = |names: &[&str]| names.iter().any(|name| text.contains(name));
     let password = says(&[
@@ -2062,6 +2076,9 @@ fn passwords_are_known_as_such() {
         ("The PIN of the card is 4821", true),
         ("card 4111 1111 1111 1111", true),
         ("Hates changing passwords", false),
+        (r"read D:\files2\passwords.txt", false),
+        ("whats in passwords2.txt?", false),
+        (r"D:\a.txt has my password: Hunter22", true),
         ("Has 3 cats and a pin collection", false),
         ("Born on 1990-04-12, phone 081 234 5678", false),
     ] {
