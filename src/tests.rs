@@ -2010,6 +2010,32 @@ fn what_takes_steps_is_worked_out_before_she_speaks() {
 }
 
 #[test]
+fn an_allergy_comes_up_when_it_is_about_food() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let hinted = |here: &Place| {
+        let (_, asked) = here.node.asked.last().unwrap();
+        let last = asked["messages"].as_array().unwrap().last().unwrap();
+        last.to_string().contains("name the allergy")
+    };
+    here.press("say", "ana is allergic to nuts");
+    let mut keeps = reply("Noted.");
+    keeps["asks"] = json!(["remember"]);
+    keeps["remember"] = json!(["Ana is allergic to nuts."]);
+    here.answer(keeps);
+    here.press("say", "whats the capital of france");
+    assert!(!hinted(&here));
+    here.answer(reply("Paris."));
+    here.press("say", "i want to bake something for her");
+    assert!(hinted(&here));
+    here.answer(reply("Nice, a cake without nuts, since Ana is allergic?"));
+    here.press("say", "yes, which recipe");
+    assert!(!hinted(&here), "once is enough");
+    here.answer(reply("A lemon cake."));
+}
+
+#[test]
 fn a_guess_of_the_model_changes_nothing() {
     let shared = Rc::default();
     let mut here = changing(&shared);

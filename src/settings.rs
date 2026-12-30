@@ -611,8 +611,34 @@ pub fn reckons(words: &str) -> bool {
 pub fn takes_steps(words: &str) -> bool {
     let low = words.to_lowercase().replace(['\'', '\u{2019}'], "");
     let has = |all: &[&str]| all.iter().any(|part| low.contains(part));
+    // What she sees of the nodes is not with her while she works something out.
+    let of_nodes = low.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        [
+            "node",
+            "nodes",
+            "pc",
+            "pcs",
+            "ram",
+            "memory",
+            "disk",
+            "drive",
+            "drives",
+            "storage",
+            "gpu",
+            "cpu",
+            "vram",
+            "reminder",
+            "reminders",
+            "routines",
+            "notices",
+            "jobs",
+        ]
+        .contains(&word)
+    });
     let long = low.chars().count();
-    if long > 500 || asks_how(words) || has(&["remind", "wake me", "alarm", "http", ":\\"]) {
+    // "when should the alarm ring" is a question, "alarm at 7" is none.
+    let sets = has(&["alarm"]) && !has(&["when should", "what time should", "when do i"]);
+    if long > 500 || asks_how(words) || has(&["remind", "wake me", "http", ":\\"]) || sets {
         return false;
     }
     let figures = low
@@ -645,7 +671,10 @@ pub fn takes_steps(words: &str) -> bool {
         "are all ",
         "all but ",
     ]);
-    asks && (figures >= 3 || figures >= 2 && long > 45 || puzzle || asks_what_is_left(words))
+    asks && (figures >= 3
+        || figures >= 2 && long > 45
+        || puzzle
+        || asks_what_is_left(words) && !of_nodes)
         || puzzle && has(&["backwards", "reverse the word"])
 }
 
@@ -659,12 +688,16 @@ fn knows_what_takes_steps() {
         "my internet is 80 mbit. how long to download a 60 GB game",
         "how much do i have now",
         "reverse the word planet",
+        "work is at 8:15, the bus takes 35 min, getting ready 45. when should the alarm ring",
         "my shift starts at 22:00 and is 9 hours with a 45 min break in the middle, when am i done",
     ] {
         assert!(takes_steps(text), "{text}");
     }
     for text in [
         "whats 15% of 80",
+        "how many nodes do i have",
+        "how much ram do i have",
+        "alarm at 7:30 and at 8:15 for the 2 meetings please, what do you say",
         "remind me in 20 minutes, in 40 minutes and at 7",
         "how do i add 3 numbers in column 4 of sheet 2",
         "what day is it",

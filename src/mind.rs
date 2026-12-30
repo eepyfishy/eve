@@ -966,7 +966,34 @@ pub fn gives_up(say: &str, words: &str) -> bool {
                     .split(|c: char| !c.is_alphanumeric())
                     .any(|w| w == "my")
                 && say.contains(" specific "));
+    // "Since I only operate here, I don't have suggestions for that."
+    let ideas = ["suggestions", "recommendations", "ideas"]
+        .iter()
+        .any(|what| {
+            [
+                "don't have ",
+                "don't have any ",
+                "can't give ",
+                "can't offer ",
+            ]
+            .iter()
+            .any(|no| say.contains(&format!("{no}{what}")))
+        });
+    // "I can't suggest specific outdoor activities." Not where a doctor should.
+    let ideas = ideas
+        || [
+            "can't suggest",
+            "cannot suggest",
+            "can't really come up with",
+            "can't come up with",
+        ]
+        .iter()
+        .any(|no| say.contains(no))
+            && !["medic", "doctor", "legal", "lawyer", "pharmac"]
+                .iter()
+                .any(|who| say.contains(who));
     how || modest
+        || ideas
         || gives_up_abroad(&say, &words)
         || !live && vague(&say, &words)
         || asks && !live && (bare || turns || excuse.iter().any(|part| say.contains(part)))
@@ -1122,6 +1149,18 @@ fn what_anyone_knows_is_asked_again() {
         "how long do cats live"
     ));
     assert!(!gives_up("Quite a few.", "how many are in my list"));
+    assert!(gives_up(
+        "Since I can only operate here, I don't have suggestions for physical activities.",
+        "something i can do outside"
+    ));
+    assert!(gives_up(
+        "I don't have access to local knowledge, so I can't suggest specific outdoor activities.",
+        "something i can do outside"
+    ));
+    assert!(!gives_up(
+        "I can't suggest medication, please ask a doctor.",
+        "what can i take for my headache"
+    ));
     let german = "Ich wei\u{df} es nicht, aber es ist eine gro\u{df}e Stadt.";
     assert!(gives_up(german, "wie viele einwohner hat berlin"));
     assert!(!gives_up(german, "wie hei\u{df}t meine katze"));
@@ -3340,6 +3379,11 @@ pub fn question(
 /// well read knows. Short and without the rest: under all of that, a small
 /// model stays with its excuse.
 pub fn plainly(memory: &Memory) -> Value {
+    plainly_from(memory, 6)
+}
+
+/// With the last `shown` messages.
+fn plainly_from(memory: &Memory, shown: usize) -> Value {
     let system = format!(
         "You are {her}, a well-read friend of {name}, in a chat with them. Answer their newest message from what \
          you learned from books, in the language they write in, in one or two short sentences, or in a few short \
@@ -3350,7 +3394,7 @@ pub fn plainly(memory: &Memory) -> Value {
         name = memory.name,
     );
     let mut messages: Vec<(&str, String)> = Vec::new();
-    let from = memory.thread.len().saturating_sub(6);
+    let from = memory.thread.len().saturating_sub(shown);
     for said in memory.thread.iter().skip(from) {
         let role = match said.is.by {
             By::Person => "user",
@@ -3679,10 +3723,13 @@ pub fn introduced(memory: &Memory, answer: &str) -> String {
 
 /// A question of its own, before she answers: only the working, in the open.
 pub fn work_out(memory: &Memory) -> Value {
-    let mut question = plainly(memory);
+    // Of "i have 50", four messages back, she knew nothing any more.
+    let mut question = plainly_from(memory, 16);
     question["messages"][0]["content"] = json!(
-        "Work out the newest message for yourself, with what was said before. Go step by step, short, check it, \
-         and end with one line: Result: ..."
+        "Work out the newest message for yourself, with what was said before. Go step by step, short. \
+         Things that are ready at the same time run side by side: each starts at that time less its own \
+         minutes, as late as it can, never one after the other. Before a shift, a flight or a meeting means before it starts. A break inside a shift does not move its end. Check it, and end with one line that has every part \
+         of the answer: Result: ..."
     );
     if let Some(question) = question.as_object_mut() {
         question.remove("schema");
@@ -3691,9 +3738,31 @@ pub fn work_out(memory: &Memory) -> Value {
     question
 }
 
+/// Her working stays hers, also when she copies it into the answer.
+pub fn only_result(say: &str) -> &str {
+    let after = say.rfind("Result:").map(|at| say[at + 7..].trim());
+    after.filter(|after| !after.is_empty()).unwrap_or(say)
+}
+
 /// What she takes along from that. Cut off before the result it is worth nothing.
 pub fn worked_out(text: &str) -> Option<String> {
     let at = text.rfind("Result:")?;
+    // It lacks what she knows, so what it cannot tell she still may.
+    let low = text[at..].to_lowercase().replace('\u{2019}', "'");
+    let lost = [
+        "have access",
+        "cannot tell",
+        "can't tell",
+        "cannot determine",
+        "can't determine",
+        "not possible to",
+        "don't have enough",
+        "do not have enough",
+        "not enough information",
+    ];
+    if lost.iter().any(|no| low.contains(no)) {
+        return None;
+    }
     let end = text[at..].chars().take(400).collect::<String>();
     let before = text[..at].chars().rev().take(500).collect::<String>();
     let before = before.chars().rev().collect::<String>();
@@ -3712,6 +3781,11 @@ fn takes_the_result_along() {
     assert!(worked.ends_with("29 - 5 = 24 Result: 24"));
     assert_eq!(worked_out("1. 36 - 7 ="), None);
     assert_eq!(worked_out("Result: "), None);
+    let lost = "I see no nodes.\nResult: I do not have access to your system information.";
+    assert_eq!(worked_out(lost), None);
+    let copied = "Step by step: 1. $36 - 7 = 29$ Result: You have 24 left.";
+    assert_eq!(only_result(copied), "You have 24 left.");
+    assert_eq!(only_result("You have 24 left."), "You have 24 left.");
 }
 
 /// Without it, she said twice that she has no data on a city's people.
@@ -3729,6 +3803,57 @@ pub fn asks_a_number(words: &str) -> bool {
 }
 
 /// A note beside the question: far above it, a small model overlooks it.
+/// Who is allergic to what, when it is about food and she has not said it yet.
+pub fn mind_allergy(memory: &Memory) -> Option<String> {
+    const FOOD: [&str; 26] = [
+        "bake",
+        "baking",
+        "cook",
+        "cooking",
+        "eat",
+        "eating",
+        "food",
+        "recipe",
+        "dinner",
+        "lunch",
+        "breakfast",
+        "snack",
+        "snacks",
+        "cake",
+        "cookies",
+        "brownies",
+        "dessert",
+        "restaurant",
+        "meal",
+        "ingredients",
+        "backen",
+        "kochen",
+        "essen",
+        "cocinar",
+        "comer",
+        "cuisiner",
+    ];
+    let talk = memory.thread.iter().rev().take(6);
+    let (theirs, hers) = talk.partition::<Vec<_>, _>(|said| said.is.by == By::Person);
+    let food = theirs.iter().take(3).any(|said| {
+        let low = said.is.text.to_lowercase();
+        let mut words = low.split(|c: char| !c.is_alphanumeric());
+        words.any(|word| FOOD.contains(&word))
+    });
+    let told = hers.iter().take(2).any(|said| {
+        let low = said.is.text.to_lowercase();
+        low.contains("allerg") && FOOD.iter().any(|food| low.contains(food))
+    });
+    let known = memory.facts.iter().map(|fact| fact.is.text.trim());
+    let known = known.filter(|text| text.to_lowercase().contains("allerg"));
+    let known = known.take(4).collect::<Vec<_>>().join(" ");
+    (food && !told && !known.is_empty()).then(|| {
+        format!(
+            "you know this: {known} If that person may eat it, name the allergy in your answer."
+        )
+    })
+}
+
 pub fn hint(question: &mut Value, note: &str) {
     let newest = question["messages"]
         .as_array_mut()

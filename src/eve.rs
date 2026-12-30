@@ -1145,6 +1145,9 @@ impl Eve {
         if let Some(is) = units::converted(mind::newest(memory)) {
             mind::hint(&mut question, &format!("{is}. Say it in their words."));
         }
+        if let Some(is) = mind::mind_allergy(memory).filter(|_| again != Again::Knows) {
+            mind::hint(&mut question, &is);
+        }
         if let Some(is) = units::fever(mind::newest(memory)) {
             mind::hint(&mut question, &is);
         }
@@ -1346,6 +1349,9 @@ impl Eve {
             Ok(mut thought) => {
                 thought.keep_allergy(mind::newest(&memory));
                 let words = mind::newest(&memory);
+                if matches!(&self.worked, Some((of, Some(_))) if *of == thinking.key) {
+                    thought.to_person = mind::only_result(&thought.to_person).to_owned();
+                }
                 let asks = words.contains('?')
                     || mind::asked(words)
                     || settings::reckons(words) && words.contains(|c: char| c.is_ascii_digit());
