@@ -2010,6 +2010,60 @@ fn what_takes_steps_is_worked_out_before_she_speaks() {
 }
 
 #[test]
+fn what_she_kept_is_looked_at_before_she_denies_it() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "i park on level 4");
+    let mut keeps = reply("Got it.");
+    keeps["asks"] = json!(["remember"]);
+    keeps["remember"] = json!(["Parks on level 4"]);
+    here.answer(keeps);
+    here.press("say", "where did i park");
+    let before = here.node.asked.len();
+    here.answer(reply("I don't have a record of where you parked today."));
+    assert_eq!(here.node.asked.len(), before + 1);
+    let (_, asked) = here.node.asked.last().unwrap().clone();
+    assert!(
+        asked["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Parks on level 4. i park on level 4. It is")
+    );
+    here.answer(reply("On level 4."));
+    assert!(here.page().contains("On level 4.") && !here.page().contains("have a record"));
+    // Also what became no fact.
+    here.press("say", "my bike is at the station");
+    here.answer(reply("Noted."));
+    here.press("say", "where is my bike");
+    let before = here.node.asked.len();
+    here.answer(reply("I don't have any information about your bike."));
+    assert_eq!(here.node.asked.len(), before + 1);
+    here.answer(reply("At the station."));
+    // What she does not know stays so.
+    here.press("say", "what is my blood type");
+    let before = here.node.asked.len();
+    here.answer(reply("You haven't told me your blood type."));
+    assert_eq!(here.node.asked.len(), before);
+}
+
+#[test]
+fn her_own_pc_is_known_before_the_list_of_nodes() {
+    let open = json!({"nodes": [{"node": "a", "commands": {"screen.capture": "allow"}},
+        {"node": "b", "commands": {"filesystem.read": "allow"}}]});
+    let can = tasks::open(&open, &[], "a");
+    assert_eq!(can.len(), 1, "another one only when she sees it");
+    assert_eq!(
+        (can[0].node.as_str(), can[0].name.as_str()),
+        ("a", "this PC")
+    );
+    assert!(can[0].tasks.contains(&Do::LookAtScreen));
+}
+
+#[test]
 fn an_allergy_comes_up_when_it_is_about_food() {
     let shared = Rc::default();
     let mut here = Place::new("desk", ALL, &shared);

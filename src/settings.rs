@@ -403,8 +403,43 @@ pub fn asks_figures(text: &str) -> bool {
         && !how_to(&words)
         && (room || heat)
         && !any(&[
-            "using", "uses", "taking", "takes", "eating", "should", "buy",
+            "using",
+            "uses",
+            "taking",
+            "takes",
+            "eating",
+            "should",
+            "buy",
+            // "whats the difference between ram and storage" is about none of theirs.
+            "difference",
+            "between",
+            "mean",
+            "means",
+            "vs",
+            "versus",
+            "faster",
+            "better",
+            "work",
+            "works",
+            "what is a",
+            "what is an",
+            "whats a",
+            "whats an",
         ])
+}
+
+#[test]
+fn figures_are_not_for_every_question_on_storage() {
+    assert!(asks_figures("how much storage is left"));
+    assert!(asks_figures("how hot is my gpu"));
+    for text in [
+        "whats the difference between ram and storage",
+        "what is an ssd",
+        "how does a hard drive work",
+        "is an ssd faster than a disk",
+    ] {
+        assert!(!asks_figures(text), "{text}");
+    }
 }
 
 /// Whether they mean every computer and not only the one they are at.
@@ -476,6 +511,34 @@ pub fn asks_how(text: &str) -> bool {
     ["how do i", "how can i", "how to", "how do you"]
         .iter()
         .any(|how| has(&words, how))
+}
+
+/// Whether her maker can read what they write.
+pub fn asks_if_maker_reads(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&[
+        "made you",
+        "makes you",
+        "created you",
+        "built you",
+        "programmed you",
+        "maker",
+        "creator",
+        "developer",
+        "developers",
+        "eepyfishy",
+    ]) && any(&[
+        "read", "reads", "see", "sees", "spy", "watch", "access", "listen", "know",
+    ])
+}
+
+#[test]
+fn knows_who_asks_about_her_maker() {
+    assert!(asks_if_maker_reads("can the person who made you read this"));
+    assert!(asks_if_maker_reads("does your creator see my messages"));
+    assert!(!asks_if_maker_reads("who made you"));
+    assert!(!asks_if_maker_reads("can you read this file"));
 }
 
 /// "are you free": whether she costs something, or has time. No PC is meant.

@@ -67,6 +67,8 @@ pub struct Eve {
     tries: usize,
     /// Whether eefn takes a temperature with a question.
     steady: bool,
+    /// What she kept about what she just said she does not know.
+    kept: Option<String>,
     /// The person pressed "forget everything about me" once.
     pub sure: bool,
     pub new_name: bool,
@@ -105,6 +107,8 @@ enum Again {
     NoTasks,
     /// The same, after she said that she has no data on what anyone knows.
     Knows,
+    /// She said she knows nothing of what she did keep.
+    Kept,
     /// It took another time for a reminder that waits for their yes as a no.
     Moves,
 }
@@ -271,6 +275,7 @@ impl Eve {
             later: None,
             tries: 0,
             steady: true,
+            kept: None,
             sure: false,
             new_name: false,
             told: BTreeSet::new(),
@@ -1125,10 +1130,15 @@ impl Eve {
                 }
             }
             Again::Moves => mind::hint(&mut question, mind::MOVES),
+            // What it is comes below.
+            Again::Kept => {}
             _ if settings::asks_if_seen(mind::newest(memory))
                 && !memory.looked().is_some_and(|(_, last)| last) =>
             {
                 mind::hint(&mut question, mind::WATCHES);
+            }
+            _ if settings::asks_if_maker_reads(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::MAKER);
             }
             _ if settings::asks_if_free(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::FREE);
@@ -1147,6 +1157,14 @@ impl Eve {
         }
         if let Some(is) = mind::mind_allergy(memory).filter(|_| again != Again::Knows) {
             mind::hint(&mut question, &is);
+        }
+        if again == Again::Kept
+            && let Some(is) = &self.kept
+        {
+            mind::hint(&mut question, is);
+        }
+        if let Some(is) = mind::time_there(memory, (self.clock)()) {
+            mind::hint(&mut question, &format!("{is}. Say it in their words."));
         }
         if let Some(is) = units::fever(mind::newest(memory)) {
             mind::hint(&mut question, &is);
@@ -1341,6 +1359,15 @@ impl Eve {
                 let knows = mind::knows_it(&memory, &thought.to_person);
                 let again = if knows { Again::Knows } else { Again::NoTasks };
                 self.begin(eef, &memory, key, history, again)
+            }
+            Ok(thought)
+                if !sure
+                    && !thinking.again
+                    && mind::forgot(&memory, &thought.to_person).is_some() =>
+            {
+                self.kept = mind::forgot(&memory, &thought.to_person);
+                let (key, history) = (thinking.key, thinking.history);
+                self.begin(eef, &memory, key, history, Again::Kept)
             }
             Ok(thought) if !thinking.again && thought.moves_what_waits(&memory) => {
                 let (key, history) = (thinking.key, thinking.history);

@@ -137,21 +137,27 @@ pub struct Can {
 pub fn open(answer: &Value, names: &[(String, String, String)], here: &str) -> Vec<Can> {
     let nodes = answer["nodes"].as_array().into_iter().flatten();
     let known = nodes.filter_map(|open| {
-        let (node, name, _) = names.iter().find(|(id, ..)| open["node"] == **id)?;
+        let named = names.iter().find(|(id, ..)| open["node"] == **id);
+        // The list of nodes comes later than a permission, and she knows where she is.
+        let (node, name) = match named {
+            Some((node, name, _)) => (node.as_str(), name.as_str()),
+            None if open["node"] == *here => (here, "this PC"),
+            None => return None,
+        };
         let has = |task: &Do| {
             let how = &open["commands"][task.command()];
             // Seeing and hearing is only for the PC she runs on, and nobody is
             // asked in between.
             if task.sense().is_some() {
-                *how == "allow" && *node == here
+                *how == "allow" && node == here
             } else {
                 !how.is_null()
             }
         };
         let tasks = ALL.into_iter().filter(has).collect::<Vec<_>>();
         (!tasks.is_empty()).then(|| Can {
-            node: node.clone(),
-            name: name.clone(),
+            node: node.to_owned(),
+            name: name.to_owned(),
             tasks,
         })
     });

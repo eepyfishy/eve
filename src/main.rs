@@ -17,6 +17,7 @@ mod tasks;
 mod tests;
 mod units;
 mod watch;
+mod world;
 
 fn main() {
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);

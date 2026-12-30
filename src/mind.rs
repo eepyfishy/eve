@@ -973,6 +973,8 @@ pub fn gives_up(say: &str, words: &str) -> bool {
             [
                 "don't have ",
                 "don't have any ",
+                "don't have specific ",
+                "don't have any specific ",
                 "can't give ",
                 "can't offer ",
             ]
@@ -1010,18 +1012,87 @@ pub fn knows_it(memory: &Memory, say: &str) -> bool {
     gives_up(say, words) && !is_theirs(words, lines.chain(said.filter(|text| *text != words)))
 }
 
+/// What she kept that has to do with their question, when she says that she
+/// knows nothing of it. "Where did i park" once got "I don't have a record".
+pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
+    let say = say
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("do not", "don't")
+        .replace("have not", "haven't");
+    // However she says it: without a fact that fits nothing comes of it.
+    let none = [
+        "i don't have",
+        "i don't know",
+        "i don't remember",
+        "i can't tell",
+        "i can't say",
+        "i can't see where",
+        "i'm not sure",
+        "no record",
+        "no way of knowing",
+        "haven't told",
+        "haven't mentioned",
+        "haven't said",
+        "didn't tell",
+        "didn't mention",
+        "you'd have to tell",
+        "you would have to tell",
+    ];
+    if !none.iter().any(|no| say.contains(no)) {
+        return None;
+    }
+    let stem = |word: &str| word.chars().take(4).collect::<String>();
+    let split = |text: &str| {
+        let text = text.to_lowercase();
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words = words.filter(|word| word.chars().count() > 2 && !COMMON.contains(word));
+        words.map(stem).collect::<Vec<_>>()
+    };
+    let asked = split(newest(memory));
+    let kept = memory.facts.iter().map(|fact| fact.is.text.trim());
+    // Not everything becomes a fact, and what they wrote is still there.
+    let theirs = memory
+        .thread
+        .iter()
+        .rev()
+        .filter(|said| said.is.by == By::Person);
+    let wrote = theirs.skip(1).map(|said| said.is.text.trim());
+    let wrote = wrote.filter(|text| {
+        !crate::mind::asked(text) && !text.contains('?') && text.chars().count() < 300
+    });
+    let fits = |text: &&str| split(text).iter().any(|word| asked.contains(word));
+    let kept = kept.filter(fits).take(4);
+    let kept = kept
+        .chain(wrote.filter(fits).take(2))
+        .collect::<Vec<_>>()
+        .join(". ");
+    // "I only know that you said it was at the station" has it already.
+    let tells = split(&say);
+    let has = split(&kept)
+        .iter()
+        .any(|word| !asked.contains(word) && tells.contains(word));
+    (!kept.is_empty() && !has).then(|| {
+        format!(
+            "they told you this: {kept}. It is the newest you know, so answer with it. Only if they ask about \
+             something else, say that you don't know."
+        )
+    })
+}
+
+// Words that say nothing of what it is about.
+const COMMON: [&str; 40] = [
+    "the", "are", "and", "for", "how", "who", "was", "were", "did", "has", "had", "can", "you",
+    "not", "but", "all", "what", "whats", "when", "where", "which", "why", "does", "have", "many",
+    "much", "long", "old", "big", "far", "that", "this", "there", "about", "from", "with",
+    "people", "live", "city", "year",
+];
+
 /// Whether a question is about something they told her of.
 fn is_theirs<'a>(words: &str, told: impl Iterator<Item = &'a str>) -> bool {
     const POINTS: [&str; 14] = [
         "it", "its", "he", "she", "they", "him", "her", "his", "them", "their", "one", "again",
         "our", "we",
-    ];
-    // Words that say nothing of what it is about.
-    const COMMON: [&str; 40] = [
-        "the", "are", "and", "for", "how", "who", "was", "were", "did", "has", "had", "can", "you",
-        "not", "but", "all", "what", "whats", "when", "where", "which", "why", "does", "have",
-        "many", "much", "long", "old", "big", "far", "that", "this", "there", "about", "from",
-        "with", "people", "live", "city", "year",
     ];
     let split = |text: &str| {
         let text = text.to_lowercase().replace(['\'', '\u{2019}'], "");
@@ -1072,7 +1143,13 @@ pub fn only_announces(say: &str) -> bool {
     .iter()
     .any(|it| say.contains(it));
     let inside = say.trim_end_matches(['.', ':', '!']);
-    opens && whole && say.chars().count() < 90 && !inside.contains(['\n', ':', '.', '!', '"'])
+    // "I like the one about the bicycle", and no joke follows.
+    let teases = say.contains("the one about") && say.chars().count() < 110 && !say.contains('?');
+    teases
+        || opens
+            && whole
+            && say.chars().count() < 90
+            && !inside.contains(['\n', ':', '.', '!', '"'])
 }
 
 #[cfg(test)]
@@ -1082,6 +1159,9 @@ fn an_announcement_is_no_draft() {
         "Here is a draft for your email to your boss."
     ));
     assert!(only_announces("Here's a short poem:"));
+    assert!(only_announces(
+        "I like the one about the bicycle. It's a bit silly, but good."
+    ));
     assert!(!only_announces("Here's a draft: Dear Tom, I am ill today."));
     assert!(!only_announces("Here is why. It rained."));
 }
@@ -3700,6 +3780,10 @@ pub const WATCHES: &str = "they ask whether you watch them. look is no. Say in t
 pub const FREE: &str = "this is about you, not about a PC. Say both in one short sentence: you cost nothing, and \
     you have time for them now.";
 
+/// Whether her maker can read along.
+pub const MAKER: &str = "say both, briefly: nothing they write is sent to eepyfishy, who makes you, it stays on the \
+    nodes. But who owns a node that thinks for you or shares your memory can read it, also if that is eepyfishy.";
+
 /// Somebody new, who asks what they are looking at.
 pub const MEET: &str = "they just met you and mean you, so answer that and don't only greet them. Say that you \
     are eve, an AI that lives on their own \
@@ -3712,8 +3796,35 @@ pub fn just_met(memory: &Memory) -> bool {
     said.count() <= 5 && crate::settings::asks_what_this_is(newest(memory))
 }
 
+/// Google made the model she thinks with, and not her.
+fn whose(answer: &str) -> String {
+    let mut answer = answer.to_owned();
+    for who in ["Google DeepMind", "Google"] {
+        for was in ["made", "created", "developed", "built", "trained"] {
+            for me in ["I was", "I am", "I'm", "I\u{2019}m"] {
+                let wrong = format!("{me} {was} by {who}");
+                answer = answer.replace(&wrong, "eepyfishy makes me");
+            }
+        }
+    }
+    answer
+}
+
+#[test]
+fn google_did_not_make_her() {
+    assert_eq!(
+        whose("The model I think with is Gemma, and I was made by Google."),
+        "The model I think with is Gemma, and eepyfishy makes me."
+    );
+    assert_eq!(
+        whose("Gemma was made by Google."),
+        "Gemma was made by Google."
+    );
+}
+
 /// Who asks what she is gets her name, also when a small model forgets it.
 pub fn introduced(memory: &Memory, answer: &str) -> String {
+    let answer = &*whose(answer);
     let named = answer.to_lowercase().contains(&memory.her().to_lowercase());
     if named || answer.trim().is_empty() || !just_met(memory) {
         return answer.to_owned();
@@ -3803,6 +3914,18 @@ pub fn asks_a_number(words: &str) -> bool {
 }
 
 /// A note beside the question: far above it, a small model overlooks it.
+/// What time it is where they ask.
+pub fn time_there(memory: &Memory, now: i64) -> Option<String> {
+    let theirs = memory
+        .thread
+        .iter()
+        .rev()
+        .filter(|said| said.is.by == By::Person);
+    let before = theirs.map(|said| said.is.text.as_str()).skip(1).take(3);
+    let before = before.collect::<Vec<_>>().join("\n");
+    crate::world::time_there(newest(memory), Some(&before), now)
+}
+
 /// Who is allergic to what, when it is about food and she has not said it yet.
 pub fn mind_allergy(memory: &Memory) -> Option<String> {
     const FOOD: [&str; 26] = [

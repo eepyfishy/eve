@@ -22,7 +22,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// Days since 1 January 1970, by the usual calendar.
-fn days(year: i64, month: i64, day: i64) -> i64 {
+pub fn days(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let of_era = year.rem_euclid(400);
@@ -30,7 +30,7 @@ fn days(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
 }
 
-fn date(days: i64) -> (i64, i64, i64) {
+pub fn date(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let of_era = days.rem_euclid(146_097);
@@ -137,7 +137,7 @@ impl Zone for Here {
     }
 }
 
-fn weekday(local_ms: i64) -> usize {
+pub fn weekday(local_ms: i64) -> usize {
     (local_ms.div_euclid(DAY) + 3).rem_euclid(7) as usize
 }
 
