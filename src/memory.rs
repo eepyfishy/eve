@@ -351,11 +351,16 @@ impl Memory {
         self.add(eef, "fact", json!(fact)).map(drop)
     }
 
+    /// Whether she has this very routine already.
+    pub fn has(&self, routine: &Routine) -> bool {
+        self.routines.iter().any(|kept| {
+            kept.is.when == routine.when && kept.is.title.eq_ignore_ascii_case(&routine.title)
+        })
+    }
+
     /// Ask for a yes, unless she is already waiting for the same one.
     pub fn wish(&self, eef: &mut dyn Eef, wish: Wish) -> Result<(), String> {
-        let has = matches!(&wish, Wish::Routine { routine }
-            if self.routines.iter().any(|kept| kept.is.when == routine.when
-                && kept.is.title.eq_ignore_ascii_case(&routine.title)));
+        let has = matches!(&wish, Wish::Routine { routine } if self.has(routine));
         if has || self.wishes.iter().any(|kept| kept.is == wish) {
             return Ok(());
         }

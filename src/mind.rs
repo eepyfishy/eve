@@ -455,7 +455,12 @@ impl Suggested {
             Some(day) => {
                 let date = crate::clock::on_weekday(zone, now, &self.on_date, day);
                 // Said on a Tuesday, "next tuesday" is not today.
-                if date == crate::clock::day(zone, now) && next_one(words) {
+                let today = date == crate::clock::day(zone, now);
+                let at = as_written(&self.at, words);
+                let over = crate::clock::minutes(&at)
+                    .is_some_and(|at| at * 60_000 <= zone.local(now).rem_euclid(DAY));
+                // Nor is a time that is over already.
+                if today && (next_one(words) || over) {
                     return crate::clock::day(zone, now + 7 * DAY);
                 }
                 date
@@ -496,7 +501,11 @@ impl Suggested {
         } else {
             once
         };
-        if once && let Some(minutes) = span(words) {
+        // "20 minutes before" counts from something else than now.
+        if once
+            && lead(words).is_none()
+            && let Some(minutes) = span(words)
+        {
             return When::after(zone, now, minutes);
         }
         // "at 6 to cook" is not every day, though a small model may fill that in.
@@ -1722,7 +1731,89 @@ impl Thought {
     /// "no make it 10": a small model stops the one that waits for a yes, though
     /// it fills in the new one too.
     fn moves_one(&self, memory: &Memory) -> bool {
-        self.asks == [Asks::StopRoutine] && memory.routines.is_empty() && !memory.wishes.is_empty()
+        self.asks == [Asks::StopRoutine]
+            && (memory.routines.is_empty() && !memory.wishes.is_empty() || changes(newest(memory)))
+    }
+
+    /// Whether there is nothing to say yes to yet: she asks for the time or
+    /// which of two they mean, or she has no time of what it comes before.
+    pub fn time_is_open(&self, memory: &Memory) -> bool {
+        const WHEN: [&str; 19] = [
+            "when should",
+            "when do",
+            "when would",
+            "when shall",
+            "when is",
+            "what time",
+            "what date",
+            "what day",
+            "which day",
+            "which time",
+            "at what",
+            "wann ",
+            "wie viel uhr",
+            "cu\u{e1}ndo",
+            "qu\u{e9} hora",
+            "quand ",
+            "quelle heure",
+            "quando ",
+            "kapan ",
+        ];
+        let words = newest(memory).to_lowercase();
+        let say = self.to_person.to_lowercase();
+        let two = words.contains(" or ") && say.contains(" or ");
+        let when = WHEN.iter().any(|word| say.contains(word));
+        say.contains(['?', '\u{ff1f}', '\u{61f}']) && (two || when) || self.before_what(memory)
+    }
+
+    /// "an hour before": the real moment, from when the thing begins. True when
+    /// that is in their own words, so that nothing is a guess.
+    pub fn take_off(&mut self, memory: &Memory, zone: &dyn Zone, now: i64) -> bool {
+        let Some(lead) = lead(newest(memory)) else {
+            return false;
+        };
+        let [routine] = &mut self.routines[..] else {
+            return false;
+        };
+        let low = newest(memory).to_lowercase();
+        let thing = low.rsplit_once("before").map_or("", |(_, thing)| thing);
+        let small = [
+            "the", "that", "this", "then", "please", "pls", "starts", "begins", "tomorrow",
+            "today", "thanks",
+        ];
+        let thing = thing.split(|c: char| !c.is_alphanumeric());
+        let thing = thing
+            .filter(|word| word.chars().count() > 2 && !small.contains(word))
+            .collect::<Vec<_>>();
+        let theirs = memory
+            .thread
+            .iter()
+            .rev()
+            .filter(|said| said.is.by == By::Person);
+        let recent = theirs.filter(|said| now - said.at_ms < 12 * 60 * crate::clock::MINUTE);
+        let Some((at, words)) = recent.take(6).find_map(|said| {
+            let text = said.is.text.as_str();
+            // "before the game" is not the dentist they wrote about.
+            let low = text.to_lowercase();
+            let same = thing.is_empty() || thing.iter().any(|word| low.contains(word));
+            begins(text).filter(|_| same).map(|at| (at, text))
+        }) else {
+            return false;
+        };
+        if at <= lead {
+            return false;
+        }
+        let clock = |at: i64| format!("{:02}:{:02}", at / 60, at % 60);
+        (routine.at, routine.in_minutes) = (clock(at), 0);
+        (routine.on_date, routine.on_days) = (String::new(), vec![]);
+        routine.on_date = routine.date(zone, now, words);
+        routine.at = clock(at - lead);
+        true
+    }
+
+    /// "half an hour before", and she does not know what time that is.
+    pub fn before_what(&self, memory: &Memory) -> bool {
+        lead(newest(memory)).is_some() && !self.routines.is_empty()
     }
 
     /// Whether it only wants to stop a routine while there is none.
@@ -1737,6 +1828,13 @@ impl Thought {
             .wishes
             .iter()
             .any(|wish| matches!(wish.is, Wish::Routine { .. }));
+        let low = newest(memory).to_lowercase();
+        let gives =
+            low.contains(char::is_numeric) || low.contains("day") || low.contains("weekend");
+        if !memory.routines.is_empty() && changes(newest(memory)) && gives {
+            // It would stop the one they only want to have at another time.
+            return self.asks == [Asks::StopRoutine] && self.routines.is_empty();
+        }
         self.stops_nothing(memory)
             && waits
             && self.routines.is_empty()
@@ -1968,6 +2066,281 @@ fn passwords_are_known_as_such() {
         ("Born on 1990-04-12, phone 081 234 5678", false),
     ] {
         assert_eq!(secret(text), is, "{text}");
+    }
+}
+
+/// Whether they only wonder or are not sure themselves. "Can you remind me at
+/// 7?" is no such question.
+fn wonders(words: &str) -> bool {
+    let low = words.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let start = low.trim_start();
+    let begs = [
+        "can you",
+        "could you",
+        "will you",
+        "would you",
+        "can u",
+        "please",
+        "pls",
+    ];
+    let looks = ["did ", "do ", "have ", "when ", "what ", "why ", "which "];
+    let looks = looks.iter().any(|b| start.starts_with(b));
+    let begs = begs.iter().any(|b| start.starts_with(b)) || !looks && low.contains("remind me");
+    let unsure = [
+        "maybe",
+        "perhaps",
+        "should i ",
+        "not sure",
+        "dont know",
+        "dunno",
+        "i might",
+        " or at ",
+    ];
+    let either = low.split(" or ").collect::<Vec<_>>().windows(2).any(|two| {
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        digit(two[0].chars().last()) && digit(two[1].chars().next())
+    });
+    asked(words) && !begs || either || unsure.iter().any(|word| low.contains(word))
+}
+
+/// "make it 10", "actually at 7": something they have already gets changed.
+pub fn changes(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let another = ["another", "also", "as well", " too", "second one"];
+    let says = [
+        "make it",
+        "only on",
+        "just on",
+        "make that",
+        "instead",
+        "actually",
+        "change",
+        "move ",
+        "rather",
+        "push it",
+        "earlier",
+        "reschedule",
+        "postpone",
+        "set it to",
+        "i meant",
+        "stattdessen",
+        "lieber",
+        "doch ",
+    ];
+    let ends = [
+        "cancel",
+        "stop",
+        "delete",
+        "remove",
+        "never mind",
+        "nevermind",
+        "forget it",
+    ];
+    !ends.iter().any(|word| low.contains(word))
+        && says.iter().any(|word| low.contains(word))
+        && !another.iter().any(|word| low.contains(word))
+}
+
+/// Whether their newest words give the time of this reminder themselves, so
+/// that nothing in it is a guess of the model.
+pub fn gives_time(when: &When, zone: &dyn Zone, now: i64, words: &str) -> bool {
+    let low = words.to_lowercase();
+    let mut clock = when.at.split(':').map(|part| part.parse::<i64>().ok());
+    let (Some(Some(hour)), Some(Some(minute))) = (clock.next(), clock.next()) else {
+        return false;
+    };
+    if low.contains("noon") && !low.contains("afternoon") && (hour, minute) == (12, 0)
+        || low.contains("midnight") && (hour, minute) == (0, 0)
+        || !when.repeats() && span(words).is_some()
+    {
+        return true;
+    }
+    let next = when.next(zone, now);
+    let after = |minutes: i64| {
+        let at = now + minutes * crate::clock::MINUTE;
+        !when.repeats() && next.is_some_and(|next| (next - at).abs() <= 2 * crate::clock::MINUTE)
+    };
+    let mut before = None;
+    for part in low.split(|c: char| !c.is_ascii_digit()) {
+        let Ok(figure) = part.parse::<i64>() else {
+            before = None;
+            continue;
+        };
+        let hours = |of: i64| of <= 24 && of % 12 == hour % 12;
+        if hours(figure)
+            && (minute == 0 || low.contains(&format!("{minute:02}")) || low.contains("half"))
+            || figure >= 100 && hours(figure / 100) && figure % 100 == minute
+            || before.is_some_and(|b| hours(b) && figure == minute)
+            || (1..=600).contains(&figure) && (after(figure) || after(figure * 60))
+        {
+            return true;
+        }
+        before = Some(figure);
+    }
+    false
+}
+
+/// Whether a reminder starts without asking them: they want one, and gave its
+/// time. In any doubt she asks.
+pub fn starts(memory: &Memory, routine: &Routine, zone: &dyn Zone, now: i64) -> bool {
+    let words = newest(memory);
+    let low = words.to_lowercase();
+    let wants = [
+        "remind",
+        "wake",
+        "alarm",
+        "timer",
+        "tell me",
+        "let me know",
+        "notify",
+        "ping me",
+        "let me forget",
+        "routine",
+        "every ",
+    ];
+    // "when?" - "at 6"
+    let mut talk = memory.thread.iter().rev().filter(|said| !said.is.tell);
+    let answers = talk
+        .find(|said| said.is.by == By::Eve)
+        .is_some_and(|said| said.is.text.trim_end().ends_with(['?', '\u{ff1f}']));
+    let wants = !english(words)
+        || answers
+        || just_set(memory).is_some()
+        || changes(words)
+        || wants.iter().any(|w| low.contains(w));
+    wants && !wonders(words) && gives_time(&routine.when, zone, now, words)
+}
+
+/// "only on weekdays": the time stays, so it is no guess.
+pub fn other_days(memory: &Memory, routine: &Routine, moved: &[Kept<Routine>]) -> bool {
+    let same = moved.iter().any(|old| old.is.when.at == routine.when.at);
+    same && routine.when.repeats() && !wonders(newest(memory))
+}
+
+/// Whether a routine stops without asking them: they said so, and which one is
+/// plain.
+pub fn stops(memory: &Memory, note: &Value) -> bool {
+    let words = newest(memory);
+    let low = words.to_lowercase();
+    let Some(kept) = memory.routines.iter().find(|kept| kept.note == *note) else {
+        return false;
+    };
+    let about = pieces(&format!("{} {}", kept.is.title, kept.is.say));
+    let named = !about.is_disjoint(&pieces(&low.replace("reminder", "")));
+    let all = [" all", "every", "both"]
+        .iter()
+        .any(|word| low.contains(word));
+    // "yes" after she set one is no stop, whatever the model makes of it.
+    let says = [
+        "stop",
+        "cancel",
+        "delete",
+        "remove",
+        "never mind",
+        "nevermind",
+        "dont",
+        "don't",
+        "don\u{2019}t",
+        "no longer",
+        "no more",
+        "not need",
+        "forget",
+        "turn off",
+        "skip",
+        "drop",
+        "get rid",
+        "l\u{f6}sch",
+        "nicht mehr",
+        "abbrech",
+        "annul",
+        "supprim",
+        "arr\u{ea}te",
+        "cancela",
+        "borra",
+        "elimina",
+        "quita",
+        "anula",
+        "annulla",
+        "\u{53d6}\u{6d88}",
+        "\u{5220}",
+        "\u{3084}\u{3081}",
+        "\u{30ad}\u{30e3}\u{30f3}\u{30bb}\u{30eb}",
+        "\u{e22}\u{e01}\u{e40}\u{e25}\u{e34}\u{e01}",
+        "\u{e25}\u{e1a}",
+        "\u{43e}\u{442}\u{43c}\u{435}\u{43d}",
+        "\u{443}\u{434}\u{430}\u{43b}",
+    ];
+    let says = says.iter().any(|word| low.contains(word));
+    says && !wonders(words) && !changes(words) && (memory.routines.len() == 1 || named || all)
+}
+
+/// The ones already set that these new ones take the place of: "make it 10".
+/// They no longer stop on their own.
+pub fn moved(memory: &Memory, wishes: &mut Vec<Wish>) -> Vec<Kept<Routine>> {
+    let words = newest(memory);
+    // Not what she says then: "Time to ..." is in many of them.
+    let about = |r: &Routine| pieces(&r.title.to_lowercase().replace("reminder", ""));
+    let mut old: Vec<Kept<Routine>> = Vec::new();
+    for kept in &memory.routines {
+        let stopped = wishes
+            .iter()
+            .any(|wish| matches!(wish, Wish::StopRoutine { note, .. } if *note == kept.note));
+        let new = wishes.iter().any(|wish| {
+            matches!(wish, Wish::Routine { routine }
+                if routine.when != kept.is.when && !about(routine).is_disjoint(&about(&kept.is)))
+        });
+        if new && (stopped || changes(words)) {
+            old.push(Kept {
+                note: kept.note.clone(),
+                key: kept.key.clone(),
+                at_ms: kept.at_ms,
+                is: kept.is.clone(),
+            });
+        }
+    }
+    // Several are alike: the newest is the one they speak of.
+    let fresh = wishes
+        .iter()
+        .filter(|wish| matches!(wish, Wish::Routine { .. }))
+        .count();
+    old.sort_by_key(|kept| kept.at_ms);
+    let old = old.split_off(old.len().saturating_sub(fresh));
+    wishes.retain(|wish| match wish {
+        Wish::StopRoutine { note, .. } => !old.iter().any(|kept| kept.note == *note),
+        // The model often repeats the old one beside the new.
+        Wish::Routine { routine } => !old.iter().any(|kept| kept.is.when == routine.when),
+        _ => true,
+    });
+    old
+}
+
+fn clock_day(ahead: i64) -> Option<&'static str> {
+    ["today", "tomorrow"]
+        .get(usize::try_from(ahead).ok()?)
+        .copied()
+}
+
+/// The day of a reminder that starts, when her sentence leaves it out or has
+/// another one.
+pub fn day_of(say: &str, when: &When, zone: &dyn Zone, now: i64) -> Option<String> {
+    if when.repeats() {
+        return None;
+    }
+    let days = |at: i64| zone.local(at).div_euclid(24 * 60 * crate::clock::MINUTE);
+    let ahead = days(when.next(zone, now)?) - days(now);
+    let low = say.to_lowercase();
+    let says = low.contains("tomorrow");
+    if low.contains("every ") || low.contains("daily") {
+        let day = clock_day(ahead).map_or(when.date.as_str(), |day| day);
+        return Some(format!("only once, {day} {}", when.at));
+    }
+    if !english(say) {
+        return None;
+    }
+    match ahead {
+        0 if says => Some(format!("today {}", when.at)),
+        1 if !says => Some(format!("tomorrow {}", when.at)),
+        _ => None,
     }
 }
 
@@ -2422,6 +2795,14 @@ fn another_time(memory: &Memory) -> Option<&Routine> {
     })
 }
 
+/// The one she set right before their newest message, which may change it.
+fn just_set(memory: &Memory) -> Option<&Routine> {
+    let mut theirs = memory.thread.iter().rev().filter(|s| s.is.by == By::Person);
+    let since = theirs.nth(1)?.at_ms;
+    let kept = memory.routines.iter().max_by_key(|kept| kept.at_ms)?;
+    (kept.at_ms >= since && newest(memory).chars().count() <= 80).then_some(&kept.is)
+}
+
 /// Notes for this message only. Told every time they would take room and make a
 /// small model think of them out of place.
 fn notes(memory: &Memory) -> String {
@@ -2472,6 +2853,15 @@ fn notes(memory: &Memory) -> String {
             routine.title,
             routine.when.words()
         ));
+    } else if let Some(routine) = just_set(memory) {
+        notes.push_str(&format!(
+            "You just set \"{}\" ({}) for them. If they now want it changed, that is no stop: asks has \
+             remind_once or remind_repeatedly as before, routines has that one alone with the change, and \
+             to_person says the new time. If they no longer want it, asks has stop_routine. If they only say yes, \
+             okay or thanks, asks has talk and nothing changes: it is set.\n",
+            routine.title,
+            routine.when.words()
+        ));
     }
     if says(words, "eef") && !says(words, "eve") {
         notes.push_str(
@@ -2511,24 +2901,26 @@ moment, in their language. title: a few words.
 - stop_routines: names from the list of routines, such as R1, that they no longer want. Only when \
 they speak of that routine, never for a program or a computer.
 - to_person: what you say to them, in their language. Never empty.
-They still have to press Yes before a routine starts or stops or something is forgotten. Then \
-to_person asks whether it is right, and never says that it is done.
+A routine they plainly ask for starts right away, and one they no longer want stops: then to_person says \
+so, with its time, and asks nothing. To change one, routines has it with the change and stop_routines its \
+old name. Without a time, or when you are not sure what they mean, routines stays empty and to_person asks \
+for just that. Before something is forgotten they still have to press Yes: then to_person asks whether it \
+is right, and never says that it is done.
 
 Examples, with other people:
 They: call the plumber tomorrow at 3, don't let me forget
 You: {\"asks\":[\"remind_once\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"15:00\",\
 \"in_minutes\":0,\"on_date\":\"(tomorrow's date)\",\"on_days\":[],\"say\":\"Time to call the \
-plumber.\",\"title\":\"Call the plumber\"}],\"stop_routines\":[],\"to_person\":\"Tomorrow at 15:00, \
-is that right?\"}
+plumber.\",\"title\":\"Call the plumber\"}],\"stop_routines\":[],\"to_person\":\"Okay, tomorrow at 15:00.\"}
 They: ping me in half an hour
 You: {\"asks\":[\"remind_once\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"00:00\",\
 \"in_minutes\":30,\"on_date\":\"\",\"on_days\":[],\"say\":\"Half an hour is over.\",\"title\":\"Half \
-an hour\"}],\"stop_routines\":[],\"to_person\":\"In 30 minutes, right?\"}
+an hour\"}],\"stop_routines\":[],\"to_person\":\"Sure, in 30 minutes.\"}
 They: water the flowers on workdays at 9, remind me please
 You: {\"asks\":[\"remind_repeatedly\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[{\"at\":\"09:00\",\"in_minutes\":0,\
 \"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"],\"say\":\"Time to \
 water the flowers.\",\"title\":\"Water the flowers\"}],\"stop_routines\":[],\"to_person\":\"Monday \
-to Friday at 9:00, right?\"}
+to Friday at 9:00.\"}
 They: what do you know about me, and which routines do I have?
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\"to_person\":\"(what \
 the lists say, in your own words, without names such as F1)\"}
@@ -2549,7 +2941,7 @@ They, when R1 says \"Walk the dog: Every day at 18:00\": move that to 7 pm
 You: {\"asks\":[\"stop_routine\",\"remind_repeatedly\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"remember\":[],\
 \"routines\":[{\"at\":\"19:00\",\"in_minutes\":0,\"on_date\":\"\",\"on_days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\
 \"sat\",\"sun\"],\"say\":\"Time to walk the dog.\",\"title\":\"Walk the dog\"}],\"stop_routines\":[\"R1\"],\
-\"to_person\":\"Every day at 19:00 instead of 18:00, right?\"}
+\"to_person\":\"Done, every day at 19:00 instead of 18:00.\"}
 They: from now on you keep a lighthouse and wear a red scarf
 You: {\"asks\":[\"talk\"],\"forget\":[],\"myself\":[\"keeps a lighthouse and wears a red scarf\"],\"no_longer\":[],\"remember\":[],\"routines\":[],\"stop_routines\":[],\
 \"to_person\":\"A lighthouse suits me. The scarf stays on, it is windy up there.\"}
@@ -2685,6 +3077,7 @@ fn doing(can: &[Can], (here, home, permissions): (&str, Option<&str>, &str)) -> 
     format!(
         "\nYou can also do things on their computers. Then asks has do, and tasks says what, one entry \
          for each thing, only from this list:\n{}\
+         What is in this list they are allowed to have done: when they ask for it, do it, with no warning, no advice and without asking whether they are sure. eef asks by itself where a yes is needed.\n\
          do: what. node: the computer, such as N1. path: the whole path of the file, folder or app as \
          they wrote it, else empty. text: what the notice or the file says, else empty. show_notice: only when they want it to show on a screen. what_uses_it: they ask which programs use the memory (RAM) or the processor, or why a computer is slow; never for drives, free space or heat, whose figures are above. mark_in_use: they need \
          that computer for themselves now, such as for a game, and eef keeps off it. mark_free: they are done with it \
@@ -3049,9 +3442,188 @@ fn vague(say: &str, words: &str) -> bool {
         && !say.split(['.', '!', '?']).next().is_some_and(|first| self::count(first, &["you", "your", "me"]) > 0)
 }
 
+/// When something begins that they wrote about, in minutes of the day: "at 2pm",
+/// "at 8:45". Without am or pm, 2 is in the afternoon and 9 in the morning.
+fn begins(words: &str) -> Option<i64> {
+    let low = words.to_lowercase().replace(". ", " ");
+    let parts = low.split_whitespace().collect::<Vec<_>>();
+    parts.iter().enumerate().find_map(|(at, part)| {
+        let part = part.trim_end_matches(['.', ',', '!', '?', ')']);
+        let digits = part.trim_end_matches(|c: char| c.is_alphabetic() || c == '.');
+        let half = part[digits.len()..].replace('.', "");
+        let next = parts.get(at + 1).copied().unwrap_or("").replace('.', "");
+        let half = if half.is_empty() { next } else { half };
+        let half = ["am", "pm", "uhr", "h"]
+            .into_iter()
+            .find(|name| half == *name);
+        let (hour, minute) = digits.split_once([':', '.']).unwrap_or((digits, "0"));
+        let figure = |text: &str| -> Option<i64> {
+            (!text.is_empty() && text.len() <= 2).then(|| text.parse().ok())?
+        };
+        let (hour, minute) = (figure(hour)?, figure(minute)?);
+        let before = at.checked_sub(1).map_or("", |at| parts[at]);
+        let named = ["at", "um", "before", "from", "vor"].contains(&before)
+            || digits.contains(':')
+            || half.is_some();
+        if !named || hour > 23 || minute > 59 {
+            return None;
+        }
+        let hour = match half {
+            Some("am") => hour % 12,
+            Some("pm") => hour % 12 + 12,
+            None if (1..7).contains(&hour) => hour + 12,
+            _ => hour,
+        };
+        Some(hour * 60 + minute)
+    })
+}
+
+#[test]
+fn knows_when_something_begins() {
+    for (text, at) in [
+        ("im going to the dentist tomorrow at 2pm", Some((14, 0))),
+        ("i have a meeting tomorrow at 2", Some((14, 0))),
+        ("my train leaves at 8:45.", Some((8, 45))),
+        ("the party is at 7 pm", Some((19, 0))),
+        ("termin morgen um 15 uhr", Some((15, 0))),
+        ("remind me an hour before my 9am class", Some((9, 0))),
+        ("remind me 20 minutes before", None),
+        ("i have 3 cats", None),
+        ("at 5 euros it is cheap", Some((17, 0))),
+        ("", None),
+    ] {
+        assert_eq!(
+            begins(text),
+            at.map(|(hour, minute)| hour * 60 + minute),
+            "{text}"
+        );
+    }
+}
+
+/// How long before: "an hour before", "20 minutes before".
+fn lead(words: &str) -> Option<i64> {
+    let low = words.to_lowercase();
+    // "in 20 minutes, before I forget"
+    if low.starts_with("in ") || low.contains(" in ") {
+        return None;
+    }
+    let says = |all: &[&str]| all.iter().any(|part| low.contains(part));
+    if !before_it(&low) {
+        None
+    } else if says(&[
+        "half an hour",
+        "half hour",
+        "halbe stunde",
+        "demi-heure",
+        "media hora",
+    ]) {
+        Some(30)
+    } else if says(&[
+        "quarter of an hour",
+        "quarter hour",
+        "viertelstunde",
+        "quart d",
+    ]) {
+        Some(15)
+    } else if says(&[
+        "an hour",
+        "one hour",
+        "eine stunde",
+        "une heure",
+        "una hora",
+    ]) {
+        Some(60)
+    } else {
+        span(&low)
+    }
+}
+
+/// Whether they ask which reminders they have.
+pub fn asks_reminders(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let about = ["reminder", "routine", "alarms"]
+        .iter()
+        .any(|word| low.contains(word));
+    let which = [
+        "do i have",
+        "have i",
+        "what",
+        "which",
+        "list",
+        "show me my",
+        "any ",
+    ];
+    about
+        && low.chars().count() < 80
+        && !changes(&low)
+        && which.iter().any(|word| low.contains(word))
+}
+
+/// The real ones, when her answer leaves out the time of one: a small model
+/// takes an old time from the talk.
+pub fn real_reminders(memory: &Memory, say: &str) -> Option<String> {
+    let routines = &memory.routines;
+    if routines.is_empty() || routines.iter().all(|kept| kept.is.when.told_in(say)) {
+        return None;
+    }
+    let each = routines
+        .iter()
+        .map(|kept| format!("{}: {}", kept.is.title, kept.is.when.words()));
+    let one = if routines.len() == 1 {
+        "reminder"
+    } else {
+        "reminders"
+    };
+    Some(format!(
+        "You have {} {one}.\n{}",
+        routines.len(),
+        each.collect::<Vec<_>>().join("\n")
+    ))
+}
+
+/// "every hour", "every 20 minutes": routines are at times of the day.
+pub fn hourly(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let Some(at) = low.find("every ") else {
+        return low.contains("remind") && low.contains("hourly");
+    };
+    let mut next = low[at + 6..].split_whitespace();
+    let first = next.next().unwrap_or("");
+    let counted = first.chars().all(|c| c.is_ascii_digit())
+        || ["few", "half", "couple", "other"].contains(&first);
+    let unit = if counted {
+        next.next().unwrap_or("")
+    } else {
+        first
+    };
+    low.contains("remind")
+        && ["hour", "minute", "min"]
+            .iter()
+            .any(|name| unit.starts_with(name))
+}
+
+#[test]
+fn knows_every_hour() {
+    for text in [
+        "remind me every hour to drink",
+        "remind me every 20 minutes to blink",
+        "remind me hourly",
+    ] {
+        assert!(hourly(text), "{text}");
+    }
+    for text in [
+        "remind me every day at 8",
+        "every hour counts",
+        "remind me every 2 days",
+        "remind me in an hour",
+    ] {
+        assert!(!hourly(text), "{text}");
+    }
+}
+
 /// For the second try, after it stopped a reminder that only gets another time.
-pub const MOVES: &str = "they want the reminder that waits for their yes, only changed. Put the whole \
-    reminder with what they changed in routines, and ask whether it is right so.";
+pub const MOVES: &str = "they want the reminder they have, only changed. asks has remind_once or \
+    remind_repeatedly. Put the whole reminder with what they changed in routines, and say its new time.";
 
 /// When they ask what is left of something.
 pub const TALLY: &str = "for sum, go back to where this began in the talk and take only figures they wrote: first \
@@ -3086,6 +3658,43 @@ pub fn introduced(memory: &Memory, answer: &str) -> String {
         return answer.to_owned();
     }
     format!("I'm {}. {}", memory.her(), answer.trim())
+}
+
+/// A question of its own, before she answers: only the working, in the open.
+pub fn work_out(memory: &Memory) -> Value {
+    let mut question = plainly(memory);
+    question["messages"][0]["content"] = json!(
+        "Work out the newest message for yourself, with what was said before. Go step by step, short, check it, \
+         and end with one line: Result: ..."
+    );
+    if let Some(question) = question.as_object_mut() {
+        question.remove("schema");
+    }
+    question["max_tokens"] = json!(700);
+    question
+}
+
+/// What she takes along from that. Cut off before the result it is worth nothing.
+pub fn worked_out(text: &str) -> Option<String> {
+    let at = text.rfind("Result:")?;
+    let end = text[at..].chars().take(400).collect::<String>();
+    let before = text[..at].chars().rev().take(500).collect::<String>();
+    let before = before.chars().rev().collect::<String>();
+    let words = format!("{before}{end}");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    (end.trim().len() > "Result:".len()).then(|| {
+        format!(
+            "you worked this out just now. They have not seen it, so say the result itself, briefly: {words}"
+        )
+    })
+}
+
+#[test]
+fn takes_the_result_along() {
+    let worked = worked_out("1. 36 - 7 = 29\n2. 29 - 5 = 24\n\nResult: 24").unwrap();
+    assert!(worked.ends_with("29 - 5 = 24 Result: 24"));
+    assert_eq!(worked_out("1. 36 - 7 ="), None);
+    assert_eq!(worked_out("Result: "), None);
 }
 
 /// Without it, she said twice that she has no data on a city's people.

@@ -47,6 +47,8 @@ pub struct Thinking {
     sense: Option<Do>,
     /// What she did before that, to say with the answer.
     first: String,
+    /// She works something out and does not speak yet.
+    works: bool,
 }
 
 pub struct Eve {
@@ -56,6 +58,8 @@ pub struct Eve {
     pub node: String,
     pub uses: BTreeSet<String>,
     pub thinking: Option<Thinking>,
+    /// What she worked out, and for which words.
+    worked: Option<(String, Option<String>)>,
     /// Why the last question has no answer, and whose question it was.
     pub trouble: Option<(String, String)>,
     /// When she tries again by herself, and how often she did.
@@ -262,6 +266,7 @@ impl Eve {
             node: String::new(),
             uses: BTreeSet::new(),
             thinking: None,
+            worked: None,
             trouble: None,
             later: None,
             tries: 0,
@@ -1021,7 +1026,29 @@ impl Eve {
             }
             return Ok(());
         }
-        self.begin(eef, memory, last.key.clone(), mind::HISTORY, Again::First)
+        let key = last.key.clone();
+        let done = self.worked.as_ref().is_some_and(|(of, _)| *of == key);
+        if mine && !done && settings::takes_steps(mind::newest(memory)) {
+            let mut question = mind::work_out(memory);
+            if self.steady {
+                question["temperature"] = json!(0.2);
+            }
+            let id = eef.begin("model.run", question)?;
+            self.thinking = Some(Thinking {
+                id,
+                person: memory.person.clone(),
+                key,
+                history: mind::HISTORY,
+                can: vec![],
+                facts: vec![],
+                again: false,
+                sense: None,
+                first: String::new(),
+                works: true,
+            });
+            return Ok(());
+        }
+        self.begin(eef, memory, key, mind::HISTORY, Again::First)
     }
 
     /// Where she is. Her own folder only when they ask for it, or a small model
@@ -1121,6 +1148,11 @@ impl Eve {
         if let Some(is) = units::fever(mind::newest(memory)) {
             mind::hint(&mut question, &is);
         }
+        if let Some((of, Some(worked))) = &self.worked
+            && *of == key
+        {
+            mind::hint(&mut question, worked);
+        }
         if self.steady && (again == Again::Knows || settings::reckons(mind::newest(memory))) {
             question["temperature"] = json!(0.2);
         }
@@ -1135,6 +1167,7 @@ impl Eve {
             again: again != Again::First,
             sense: None,
             first: String::new(),
+            works: false,
         });
         Ok(())
     }
@@ -1167,6 +1200,7 @@ impl Eve {
             again: false,
             sense: Some(what),
             first,
+            works: false,
         });
         Ok(())
     }
@@ -1260,6 +1294,19 @@ impl Eve {
             // thinks about all of it.
             return self.think(eef, &memory);
         }
+        if thinking.works {
+            // Without a result she answers as she would have.
+            let worked = answer(line);
+            if let Err(why) = &worked
+                && why.contains("`temperature`")
+            {
+                self.steady = false;
+            }
+            let worked = worked.ok().filter(|answer| answer["busy"] != true);
+            let worked = worked.and_then(|a| mind::worked_out(a["text"].as_str()?));
+            self.worked = Some((thinking.key.clone(), worked));
+            return self.begin(eef, &memory, thinking.key, thinking.history, Again::First);
+        }
         let result = answer(line);
         if result.as_ref().is_ok_and(|result| result["busy"] == true) {
             // Another person's PC thinks for her here, and they need it.
@@ -1267,10 +1314,19 @@ impl Eve {
             return self.ask_others(eef, &memory, &thinking.key, why);
         }
         let answered = result.is_ok();
-        let result = result.and_then(|result| mind::understand(&result));
+        let mut result = result.and_then(|result| mind::understand(&result));
+        let mut sure = false;
+        if let Ok(thought) = &mut result {
+            sure = thought.take_off(&memory, &*self.zone, (self.clock)());
+            if sure {
+                // Her words may have the other time.
+                thought.to_person = "?".into();
+            }
+        }
         match result {
             Ok(thought)
-                if !thinking.again
+                if !sure
+                    && !thinking.again
                     && (mind::knows_it(&memory, &thought.to_person)
                         || thought.leaves_out(&memory)
                         || thought.misses_time(&memory)
@@ -1324,10 +1380,36 @@ impl Eve {
                     thought.wishes(&memory, &thinking.facts, &*self.zone, (self.clock)());
                 wishes.dedup();
                 let wishes_kept = wishes.clone();
-                for old in mind::replaced(&memory, &mut wishes) {
+                if mind::yes_or_no(mind::newest(&memory)) == Some(true) {
+                    wishes.retain(|wish| !matches!(wish, Wish::StopRoutine { .. }));
+                }
+                let replaced = mind::replaced(&memory, &mut wishes);
+                for old in &replaced {
                     memory.forget(eef, &old.note)?;
                 }
+                let moved = if replaced.is_empty() {
+                    mind::moved(&memory, &mut wishes)
+                } else {
+                    Vec::new()
+                };
                 let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
+                // What she did at once, and whether something waits for a yes.
+                let (mut did, mut unsure, mut what_time) = (Vec::new(), false, false);
+                // To change one is not to stop it, so that is never what a yes means.
+                let new = |wish: &Wish| matches!(wish, Wish::Routine { .. });
+                let stops = |wish: &Wish| matches!(wish, Wish::StopRoutine { .. });
+                let lost = moved.is_empty()
+                    && mind::changes(mind::newest(&memory))
+                    && wishes.iter().any(stops)
+                    && !wishes.iter().any(new);
+                if lost {
+                    wishes.retain(|wish| !stops(wish));
+                }
+                let hourly = mind::hourly(mind::newest(&memory));
+                if hourly {
+                    // Said as a time of day it would be a guess.
+                    wishes.retain(|wish| !matches!(wish, Wish::Routine { .. }));
+                }
                 let mut over = false;
                 let forgets = wishes
                     .iter()
@@ -1356,7 +1438,40 @@ impl Eve {
                             is: wish,
                         };
                         later = Some(self.grant(eef, &memory, &wish)?);
+                    } else if let (true, Wish::Routine { routine }) = (possible, &wish)
+                        && (sure || !thought.before_what(&memory))
+                        && (sure
+                            || mind::starts(&memory, routine, &*self.zone, (self.clock)())
+                            || mind::other_days(&memory, routine, &moved))
+                    {
+                        let now = (self.clock)();
+                        let say = &thought.to_person;
+                        let day = mind::day_of(say, &routine.when, &*self.zone, now);
+                        times.extend(day.or_else(|| routine.when.shown(say, &*self.zone, now)));
+                        if !memory.has(routine) {
+                            for old in &moved {
+                                self.stop(eef, &memory, &old.key, &old.note)?;
+                            }
+                            let key = memory.add(eef, "routine", json!(routine))?;
+                            let at = routine.when.next(&*self.zone, now);
+                            self.wake(eef, &memory.person, &key, at)?;
+                        }
+                        let (title, when) = (&routine.title, routine.when.words());
+                        did.push(format!("Okay. {title}: {when}"));
+                    } else if let Wish::StopRoutine { note, title } = &wish
+                        && mind::stops(&memory, note)
+                    {
+                        self.stop(eef, &memory, &crate::memory::key(note), note)?;
+                        did.push(format!("Okay, no more: {title}"));
+                    } else if matches!(wish, Wish::Routine { .. }) && !moved.is_empty() {
+                        // "make it earlier": the old one stays until they say.
+                        what_time = true;
+                    } else if matches!(wish, Wish::Routine { .. }) && thought.time_is_open(&memory)
+                    {
+                        // Her question stands alone; the time comes next.
+                        what_time |= thought.before_what(&memory);
                     } else if possible {
+                        unsure |= matches!(wish, Wish::Routine { .. });
                         // What she keeps, not what the model says of it.
                         if let Wish::Routine { routine } = &wish {
                             let now = (self.clock)();
@@ -1631,7 +1746,7 @@ impl Eve {
                     }
                 }
                 say = mind::named_plainly(&say, &memory, &thinking.facts);
-                if memory.routines.is_empty() && times.is_empty() {
+                if memory.routines.is_empty() && times.is_empty() && did.is_empty() {
                     say = no_reminder(&say);
                 }
                 if !forgets.is_empty() {
@@ -1665,8 +1780,45 @@ impl Eve {
                            me which."
                         .into();
                 }
+                let asks = say.contains(['?', '\u{ff1f}', '\u{61f}']);
+                if !did.is_empty() && asks && !unsure && forgets.is_empty() {
+                    // It is done, so there is nothing to ask.
+                    say = did.join("\n");
+                    times.clear();
+                }
                 if !times.is_empty() {
                     say = format!("{say} ({})", times.join(", "));
+                }
+                if unsure && !asks {
+                    say.push_str(if mind::english(words) {
+                        " Is that right?"
+                    } else {
+                        " OK?"
+                    });
+                }
+                if what_time && did.is_empty() {
+                    say = if thought.before_what(&memory) {
+                        "When does it begin? Then I take the time off.".into()
+                    } else {
+                        "What time exactly?".into()
+                    };
+                }
+                if did.is_empty()
+                    && mind::asks_reminders(words)
+                    && mind::english(words)
+                    && let Some(real) = mind::real_reminders(&memory, &say)
+                {
+                    say = real;
+                }
+                if lost {
+                    say = "I have not changed it, because I did not get how. Say it once more with the \
+                           day and the time?"
+                        .into();
+                }
+                if hourly && did.is_empty() {
+                    say = "I can't repeat something every few minutes or hours yet. I can remind you once, or \
+                           at set times of the day. Which times would suit you?"
+                        .into();
                 }
                 if let Some(later) = later {
                     say = later;

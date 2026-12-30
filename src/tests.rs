@@ -381,7 +381,7 @@ fn a_changed_mind_leaves_one_reminder_and_a_password_is_not_kept() {
         let routines = routines.into_iter().map(|(title, at)| study(title, at));
         thought["routines"] = routines.collect();
         here.answer(thought);
-        let wishes = kinds("wish");
+        let wishes = kinds("routine");
         assert_eq!(wishes.len(), at.len(), "{words}: {wishes:?}");
         assert!(at.iter().zip(&wishes).all(|(at, wish)| wish.contains(at)));
     }
@@ -473,6 +473,176 @@ fn a_routine_starts_only_after_a_yes_and_then_goes_on() {
 }
 
 #[test]
+fn what_is_plain_starts_changes_and_stops_at_once() {
+    NOW.set(FRIDAY);
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let run = |say: &str, at: &str, asks: &str| {
+        json!({"to_person": say, "asks": [asks], "routines": [{
+            "at": at, "on_days": [], "on_date": "2026-12-26", "in_minutes": 0,
+            "say": "Time to run.", "title": "Run"}]})
+    };
+    let wakes = || shared.borrow().wakes.len();
+    here.press("say", "remind me tomorrow at 9 to run");
+    here.answer(run("Shall I remind you at 9:00?", "09:00", "remind_once"));
+    assert!(
+        here.page()
+            .contains("Okay. Run: Once on 2026-12-26 at 09:00")
+    );
+    assert!(!here.page().contains("Waiting for your yes"));
+    assert_eq!(wakes(), 1);
+
+    // Another time takes its place; a model that only stops it is asked again.
+    here.press("say", "no make it 10");
+    let system = here.node.asked.last().unwrap().1.to_string();
+    assert!(system.contains("You just set"));
+    let questions = here.node.asked.len();
+    here.answer(
+        json!({"to_person": "Okay, stopped.", "asks": ["stop_routine"],
+        "stop_routines": ["R1"]}),
+    );
+    assert_eq!((here.node.asked.len(), wakes()), (questions + 1, 1));
+    here.answer(run(
+        "Then you will hear from me at 10:00.",
+        "10:00",
+        "remind_once",
+    ));
+    assert_eq!(wakes(), 1);
+    assert!(here.page().contains("at 10:00") && here.page().contains("(tomorrow 10:00)"));
+    assert!(here.page().contains("Run, Saturday 2026-12-26 10:00"));
+
+    // A yes to what is done already stops nothing.
+    here.press("say", "yes");
+    here.answer(json!({"to_person": "Okay.", "asks": ["stop_routine"], "stop_routines": ["R1"]}));
+    assert!(wakes() == 1 && !here.page().contains("Waiting for your yes"));
+
+    // Without a time of theirs it is a guess: the old one stays.
+    here.press("say", "make it earlier");
+    here.answer(run("Set to 8:00.", "08:00", "remind_once"));
+    assert!(here.page().contains("What time exactly?"));
+    assert!(here.page().contains("Run, Saturday 2026-12-26 10:00"));
+
+    // She says the day when it is another one, and never "every day" for once.
+    here.press("say", "remind me at 11 tomorrow to run instead");
+    here.answer(run("Set for 11 AM every day.", "11:00", "remind_once"));
+    assert!(here.page().contains("(only once, tomorrow 11:00)"));
+    here.press("say", "make it 10");
+    here.answer(run("10 AM tomorrow.", "10:00", "remind_once"));
+
+    // She is not sure, so she asks and nothing has started.
+    for words in [
+        "i should run some time tomorrow",
+        "maybe remind me at 7 to run",
+        "remind me at 7 or 8 to run",
+        "do i run at 7?",
+        "remind me to run in the morning",
+    ] {
+        here.press("say", words);
+        here.answer(run("At 7:00 then.", "07:00", "remind_once"));
+        assert_eq!(wakes(), 1, "{words}");
+        let page = here.page();
+        assert!(page.contains("Waiting for your yes"), "{words}");
+        here.press("say", "no");
+    }
+
+    // "An hour before" is worked out, whatever the model makes of it.
+    here.press("say", "i have a class tomorrow at 2");
+    here.answer(reply("Noted."));
+    let before = |at: &str, minutes: i64| {
+        let mut thought = run("An hour before.", at, "remind_once");
+        thought["routines"][0]["in_minutes"] = json!(minutes);
+        thought["routines"][0]["title"] = json!("Class");
+        thought
+    };
+    here.press("say", "remind me an hour before");
+    here.answer(before("17:13", 60));
+    assert!(
+        here.page()
+            .contains("Okay. Class: Once on 2026-12-26 at 13:00")
+    );
+    here.press("say", "do i have any reminders");
+    here.answer(reply("Yes, at 9:00 and at 13:00."));
+    let page = here.page();
+    assert!(
+        page.contains("You have 2 reminders.") && page.contains("Run: Once on 2026-12-26 at 10:00")
+    );
+    let cancel = json!({"to_person": "Done.", "asks": ["stop_routine"], "stop_routines": ["R2"]});
+    here.press("say", "cancel the class reminder");
+    here.answer(cancel.clone());
+    here.press("say", "can you remind me 20 minutes before");
+    here.answer(before("08:00", 20));
+    assert!(
+        here.page()
+            .contains("Okay. Class: Once on 2026-12-26 at 13:40")
+    );
+    here.press("say", "cancel the class reminder");
+    here.answer(cancel);
+    here.press("say", "remind me every hour to run");
+    here.answer(run("Every hour.", "09:00", "remind_repeatedly"));
+    assert!(
+        here.page()
+            .contains("I can't repeat something every few minutes")
+            && wakes() == 1
+    );
+
+    // Where she has to ask for the time, there is nothing to say yes to.
+    let mut before = run("Half an hour before, right?", "00:00", "remind_once");
+    before["routines"][0]["in_minutes"] = json!(30);
+    for (words, thought, says) in [
+        (
+            "remind me at 7 or 8 to run",
+            run("At 7 or 8?", "07:00", "remind_once"),
+            "At 7 or 8?",
+        ),
+        (
+            "remind me to run",
+            run("When should I?", "09:00", "remind_once"),
+            "When should I?",
+        ),
+        (
+            "remind me half an hour before the game",
+            before,
+            "When does it begin?",
+        ),
+    ] {
+        here.press("say", words);
+        here.answer(thought);
+        let page = here.page();
+        assert!(
+            page.contains(says) && !page.contains("Waiting for your yes"),
+            "{words}"
+        );
+        assert_eq!(wakes(), 1);
+    }
+
+    // A change is never offered as a stop.
+    let stop =
+        json!({"to_person": "Changed, right?", "asks": ["stop_routine"], "stop_routines": ["R1"]});
+    here.press("say", "only on mondays");
+    let questions = here.node.asked.len();
+    here.answer(stop.clone());
+    assert_eq!(here.node.asked.len(), questions + 1, "asked once more");
+    here.answer(stop);
+    let page = here.page();
+    assert!(page.contains("I have not changed it") && !page.contains("Waiting for your yes"));
+    assert_eq!(wakes(), 1);
+
+    // Other days at the same time are plain too.
+    let mut days = run("Only on weekends, right?", "10:00", "remind_repeatedly");
+    days["routines"][0]["on_days"] = json!(["sat", "sun"]);
+    here.press("say", "only on weekends");
+    here.answer(days);
+    assert!(here.page().contains("Every Saturday, Sunday at 10:00") && wakes() == 1);
+
+    here.press("say", "actually cancel it");
+    here.answer(json!({"to_person": "Stop it?", "asks": ["stop_routine"],
+        "stop_routines": ["R1"]}));
+    assert!(wakes() == 0 && here.page().contains("Okay, no more: Run"));
+    here.check();
+}
+
+#[test]
 fn something_once_is_over_after_it() {
     let shared: Rc<RefCell<Shared>> = Rc::default();
     let mut here = Place::new("desk", ALL, &shared);
@@ -482,8 +652,7 @@ fn something_once_is_over_after_it() {
     thought["routines"] =
         json!([{"title": "Eat", "say": "Eat!", "at": "12:00", "on_date": "2026-12-25"}]);
     here.answer(thought);
-    let yes = here.button("yes");
-    here.press("yes", &yes);
+    assert!(!here.page().contains("Waiting for your yes"));
     let ((person, name), at) = shared
         .borrow()
         .wakes
@@ -1348,8 +1517,7 @@ fn a_full_memory_is_said_and_reminders_still_come() {
     thought["routines"] =
         json!([{"title": "Eat", "say": "Eat!", "at": "12:00", "on_date": "2026-12-25"}]);
     here.answer(thought);
-    let yes = here.button("yes");
-    here.press("yes", &yes);
+    assert!(!here.page().contains("Waiting for your yes"));
     let ((person, name), at) = shared
         .borrow()
         .wakes
@@ -1399,7 +1567,7 @@ fn a_yes_in_the_conversation_counts_like_the_button() {
     let remind = json!({"asks": ["remind_once"], "to_person": "In 3 minutes, right?",
         "routines": [{"at": "00:00", "in_minutes": 3, "on_date": "", "on_days": [],
             "say": "Time to drink water.", "title": "Drink water"}]});
-    here.press("say", "remind me in 3 minutes to drink water");
+    here.press("say", "maybe remind me in 3 minutes to drink water");
     here.answer(remind.clone());
     let questions = here.node.asked.len();
     here.press("say", "Yes please!");
@@ -1410,11 +1578,11 @@ fn a_yes_in_the_conversation_counts_like_the_button() {
 
     // No is no, and later than its time it says so instead of nothing.
     NOW.set(NOW.get() + MINUTE);
-    here.press("say", "remind me in 3 minutes to stand up");
+    here.press("say", "maybe remind me in 3 minutes to stand up");
     here.answer(remind.clone());
     here.press("say", "nah");
     assert!(here.page().contains("Okay, I won't."));
-    here.press("say", "remind me in 3 minutes to stretch");
+    here.press("say", "maybe remind me in 3 minutes to stretch");
     here.answer(remind);
     NOW.set(NOW.get() + 5 * MINUTE);
     here.press("say", "ok");
@@ -1427,15 +1595,14 @@ fn a_yes_in_the_conversation_counts_like_the_button() {
             "at": "", "on_days": [], "on_date": "", "in_minutes": minutes,
             "say": "Time to run.", "title": "Run"}]})
     };
-    here.press("say", "remind me in 9 minutes to run");
+    here.press("say", "maybe remind me in 9 minutes to run");
     here.answer(run(9));
     let questions = here.node.asked.len();
     here.press("say", "no make it 10");
     here.answer(json!({"to_person": "Stop it?", "asks": ["stop_routine"]}));
     assert_eq!(here.node.asked.len(), questions + 2, "asked once more");
     here.answer(run(10));
-    here.press("say", "yes");
-    assert_eq!(shared.borrow().wakes.len(), 2);
+    assert_eq!(shared.borrow().wakes.len(), 2, "that is plain");
 
     // Without a question of hers it is only a word.
     let questions = here.node.asked.len();
@@ -1509,7 +1676,6 @@ fn later_moves_a_reminder_and_needs_no_yes() {
     };
     here.press("say", "remind me in 2 minutes to drink water");
     here.answer(remind(2));
-    here.press("say", "yes");
     let ((person, name), at) = shared.borrow_mut().wakes.pop_first().unwrap();
     NOW.set(at);
     here.hear(json!({"event": "time", "person": person, "name": name, "at_ms": at}));
@@ -1801,6 +1967,46 @@ fn somebody_new_learns_who_she_is_and_is_not_watched() {
             .iter()
             .any(|(_, asked)| asked["sense"] == "camera")
     );
+}
+
+#[test]
+fn what_takes_steps_is_worked_out_before_she_speaks() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let words = "i have 3 boxes with 12 eggs each, 7 broke and i used 5. how many left";
+    for (worked, kept) in [
+        (
+            json!({"result": {"text": "36 - 7 - 5 = 24\nResult: 24", "complete": true}}),
+            true,
+        ),
+        (
+            json!({"result": {"text": "First, 36", "complete": false}}),
+            false,
+        ),
+        (json!({"result": {"busy": true}}), false),
+        (json!({"error": "the model took too long"}), false),
+    ] {
+        let before = here.node.asked.len();
+        here.press("say", words);
+        let (id, first) = here.node.asked.last().unwrap().clone();
+        assert!(first.get("schema").is_none() && here.page().contains("eve is thinking"));
+        let mut worked = worked;
+        worked["id"] = json!(id);
+        here.hear(worked);
+        assert_eq!(here.node.asked.len(), before + 2);
+        let (_, then) = here.node.asked.last().unwrap().clone();
+        assert!(then.get("schema").is_some());
+        let last = then["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string();
+        assert_eq!(last.contains("Result: 24"), kept, "{last}");
+        here.answer(reply("You have 24 left."));
+        assert!(here.page().contains("You have 24 left."));
+    }
 }
 
 #[test]

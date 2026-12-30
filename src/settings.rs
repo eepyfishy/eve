@@ -606,6 +606,76 @@ pub fn reckons(words: &str) -> bool {
         ])
 }
 
+/// Whether an answer takes several steps, so that she works it out before she
+/// speaks. That takes a few seconds more, so not for a plain sum.
+pub fn takes_steps(words: &str) -> bool {
+    let low = words.to_lowercase().replace(['\'', '\u{2019}'], "");
+    let has = |all: &[&str]| all.iter().any(|part| low.contains(part));
+    let long = low.chars().count();
+    if long > 500 || asks_how(words) || has(&["remind", "wake me", "alarm", "http", ":\\"]) {
+        return false;
+    }
+    let figures = low
+        .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | ':')))
+        .filter(|part| part.contains(|c: char| c.is_ascii_digit()))
+        .count();
+    let asks = crate::mind::asked(words)
+        || has(&[
+            "how ",
+            "what ",
+            "which ",
+            "who ",
+            "when ",
+            "wie ",
+            "cu\u{e1}nt",
+            "combien",
+        ]);
+    let puzzle = has(&[
+        "older than",
+        "younger than",
+        "taller than",
+        "what day is today",
+        "what day will",
+        "days after",
+        "days before",
+        "backwards",
+        "reverse the word",
+        "riddle",
+        "when do i start each",
+        "are all ",
+        "all but ",
+    ]);
+    asks && (figures >= 3 || figures >= 2 && long > 45 || puzzle || asks_what_is_left(words))
+        || puzzle && has(&["backwards", "reverse the word"])
+}
+
+#[test]
+fn knows_what_takes_steps() {
+    for text in [
+        "i have 3 boxes with 12 eggs each, 7 broke and i used 5. how many left",
+        "tom is older than ana, ana is older than ben. who is the youngest",
+        "if yesterday was 2 days before friday what day is today",
+        "a farmer has 17 sheep, all but 9 run away. how many left",
+        "my internet is 80 mbit. how long to download a 60 GB game",
+        "how much do i have now",
+        "reverse the word planet",
+        "my shift starts at 22:00 and is 9 hours with a 45 min break in the middle, when am i done",
+    ] {
+        assert!(takes_steps(text), "{text}");
+    }
+    for text in [
+        "whats 15% of 80",
+        "remind me in 20 minutes, in 40 minutes and at 7",
+        "how do i add 3 numbers in column 4 of sheet 2",
+        "what day is it",
+        "my phone number is 555 1234 99",
+        "hi",
+        "how old are you",
+    ] {
+        assert!(!takes_steps(text), "{text}");
+    }
+}
+
 /// Whether they ask what they have after some things came and went. A small
 /// model then adds up what was spent and forgets what there was at first.
 pub fn asks_what_is_left(words: &str) -> bool {

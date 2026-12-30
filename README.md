@@ -14,7 +14,7 @@ model on your PC, or on the PC of a friend who lends you one.
   should be with you, and what you want to call her.
 - **Remember** what you tell her. You see every memory on her page and can make her
   forget one or all of them.
-- **Remind you**, once or every week. Nothing starts before your yes.
+- **Remind you**, once or every week. She asks first when the time is not clear, and changes it when you tell her.
 - **Watch over your PCs**: she says it once when a drive is nearly full, a graphics
   card stays hot or a PC goes offline.
 - **Do things on your PCs** when you ask, such as opening an app or finding a file.

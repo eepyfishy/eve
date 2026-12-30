@@ -141,7 +141,7 @@ fn weekday(local_ms: i64) -> usize {
     (local_ms.div_euclid(DAY) + 3).rem_euclid(7) as usize
 }
 
-fn minutes(at: &str) -> Option<i64> {
+pub fn minutes(at: &str) -> Option<i64> {
     let (hour, minute) = at.split_once(':')?;
     let (hour, minute): (i64, i64) = (hour.parse().ok()?, minute.parse().ok()?);
     ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(hour * 60 + minute)
@@ -249,7 +249,9 @@ impl When {
         let soon = self.date.is_empty()
             || self.date == format!("{year}-{month:02}-{day:02}")
             || self.date == format!("{y}-{m:02}-{d:02}");
-        if soon && question.contains(self.at.trim_start_matches('0')) {
+        if soon
+            && (question.contains(self.at.trim_start_matches('0')) || self.half_day_in(question))
+        {
             return None;
         }
         Some(if self.repeats() {
@@ -259,6 +261,24 @@ impl When {
         } else {
             format!("{} {}", self.date, self.at)
         })
+    }
+
+    /// Whether the time of day is in a text.
+    pub fn told_in(&self, text: &str) -> bool {
+        text.contains(self.at.trim_start_matches('0')) || self.half_day_in(text)
+    }
+
+    /// "7 PM" for 19:00.
+    fn half_day_in(&self, text: &str) -> bool {
+        let text = text.to_lowercase().replace(['.', ' '], "");
+        let Some(minute) = minutes(&self.at) else {
+            return false;
+        };
+        let (hour, minute) = (minute / 60, minute % 60);
+        let half = if hour < 12 { "am" } else { "pm" };
+        let hour = (hour + 11) % 12 + 1;
+        let whole = minute == 0 && text.contains(&format!("{hour}{half}"));
+        whole || text.contains(&format!("{hour}:{minute:02}{half}"))
     }
 
     pub fn repeats(&self) -> bool {
@@ -334,6 +354,26 @@ pub mod tests {
             at: at.into(),
             days: days.iter().map(|day| day.to_string()).collect(),
             date: date.into(),
+        }
+    }
+
+    #[test]
+    fn a_time_said_in_half_days_is_not_said_twice() {
+        let when = |at: &str| When {
+            at: at.into(),
+            days: vec![],
+            date: String::new(),
+        };
+        for (at, say, shown) in [
+            ("19:00", "I'll remind you at 7 PM.", false),
+            ("19:30", "at 7:30 p.m. then", false),
+            ("12:00", "At 12pm.", false),
+            ("19:00", "At 7 AM.", true),
+            ("19:15", "At 7 PM.", true),
+            ("00:00", "At 12 am", false),
+        ] {
+            let real = when(at).shown(say, &Ahead, 0);
+            assert_eq!(real.is_some(), shown, "{at} {say}");
         }
     }
 

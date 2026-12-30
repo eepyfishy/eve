@@ -9,8 +9,9 @@ model is loaded for that.
   on her page with a button to forget it.
 - **Never drops anything old** to make room (0.3.8, with eef 0.5.0-alpha.25). From 80% on her page says how
   full her memory of you is, at 90% she says so once, and reminders come also when it is full.
-- **Routines:** she says something at a time you agreed on. Nothing starts before
-  you press Yes, and no model is needed when the moment comes.
+- **Routines:** she says something at a time you gave. One you ask
+  for with a clear time starts at once and changes when you say so (0.5.28); when she
+  is not sure she asks for a yes. No model is needed when the moment comes.
 - **Models are parts, not eve.** She asks eef for an answer, never for a model by
   name. Another one can take its place without her losing anything.
 - **Several nodes:** on a node without a model, another of your nodes answers.
