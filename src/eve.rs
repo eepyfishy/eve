@@ -1098,6 +1098,18 @@ impl Eve {
                 }
             }
             Again::Moves => mind::hint(&mut question, mind::MOVES),
+            _ if settings::asks_if_seen(mind::newest(memory))
+                && !memory.looked().is_some_and(|(_, last)| last) =>
+            {
+                mind::hint(&mut question, mind::WATCHES);
+            }
+            _ if settings::asks_if_free(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::FREE);
+            }
+            _ if mind::just_met(memory) => {
+                let called = mind::MEET.replacen("eve", memory.her(), 1);
+                mind::hint(&mut question, &called);
+            }
             _ if settings::asks_what_is_left(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::TALLY);
             }
@@ -1262,6 +1274,7 @@ impl Eve {
                     && (mind::knows_it(&memory, &thought.to_person)
                         || thought.leaves_out(&memory)
                         || thought.misses_time(&memory)
+                        || thought.does_not_tell_how(&memory)
                         || mind::only_announces(&thought.to_person)
                         || mind::other_letters(&thought.to_person, mind::newest(&memory))) =>
             {
@@ -1283,6 +1296,17 @@ impl Eve {
                 // She was given those; her working may leave out a step.
                 if units::converted(words).is_none() {
                     thought.to_person = sums::settled(&thought.to_person, &thought.sum, asks);
+                }
+                thought.to_person = mind::introduced(&memory, &thought.to_person);
+                if settings::asks_if_free(words) {
+                    thought.tasks.clear();
+                    let said = thought.to_person.to_lowercase();
+                    if !["cost", "free", "nothing"]
+                        .iter()
+                        .any(|word| said.contains(word))
+                    {
+                        thought.to_person = format!("{} I cost nothing.", thought.to_person.trim());
+                    }
                 }
                 self.trouble = None;
                 // Small models like to say things twice.
@@ -1415,6 +1439,8 @@ impl Eve {
                     Some(_) => Some(Do::LookAtScreen),
                     None if changes.is_empty()
                         && may_want_a_look(words)
+                        && (!settings::asks_if_seen(words)
+                            || looked.is_some_and(|(_, last)| last))
                         && !settings::speaks_of_room(words) =>
                     {
                         thought.looks()

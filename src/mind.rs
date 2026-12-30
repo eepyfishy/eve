@@ -1766,6 +1766,16 @@ impl Thought {
         }
     }
 
+    /// "how do i see what uses memory": they want the steps, and nothing is
+    /// done then. So "I'll have a look" would be a promise nobody keeps.
+    pub fn does_not_tell_how(&self, memory: &Memory) -> bool {
+        let words = newest(memory).to_lowercase();
+        let themselves = ["do i look", "do i sound", "do i seem", "do i feel"];
+        crate::settings::asks_how(&words)
+            && !themselves.iter().any(|how| words.contains(how))
+            && !self.tasks.is_empty()
+    }
+
     /// Whether the model says that it chose something to do.
     pub fn wants_done(&self, memory: &Memory) -> bool {
         self.does(memory) && self.tasks.iter().any(|chosen| !self.excuse(chosen, memory))
@@ -3048,6 +3058,35 @@ pub const TALLY: &str = "for sum, go back to where this began in the talk and ta
     what they had or got, then minus each thing they spent or gave away, then plus each thing they found or got \
     since. Say that result: it is what they have now, not what they spent. If they never said what they had at \
     first, say what you can't know.";
+
+/// "can you see me"
+pub const WATCHES: &str = "they ask whether you watch them. look is no. Say in to_person that you don't: you \
+    only look through the camera or at the screen when they ask you to.";
+
+/// "are you free"
+pub const FREE: &str = "this is about you, not about a PC. Say both in one short sentence: you cost nothing, and \
+    you have time for them now.";
+
+/// Somebody new, who asks what they are looking at.
+pub const MEET: &str = "they just met you and mean you, so answer that and don't only greet them. Say that you \
+    are eve, an AI that lives on their own \
+    computers, and name two or three things you do: remember what they tell you, remind them of things, look \
+    after their PCs.";
+
+/// Whether they have hardly talked yet and ask what this is.
+pub fn just_met(memory: &Memory) -> bool {
+    let said = memory.thread.iter().filter(|said| said.is.by == By::Person);
+    said.count() <= 5 && crate::settings::asks_what_this_is(newest(memory))
+}
+
+/// Who asks what she is gets her name, also when a small model forgets it.
+pub fn introduced(memory: &Memory, answer: &str) -> String {
+    let named = answer.to_lowercase().contains(&memory.her().to_lowercase());
+    if named || answer.trim().is_empty() || !just_met(memory) {
+        return answer.to_owned();
+    }
+    format!("I'm {}. {}", memory.her(), answer.trim())
+}
 
 /// Without it, she said twice that she has no data on a city's people.
 pub const ROUGHLY: &str = "start with your best rough number, such as \"About twelve\". One from some years ago \

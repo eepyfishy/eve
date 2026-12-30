@@ -1776,6 +1776,34 @@ fn to_look_is_not_to_choose_a_camera() {
 }
 
 #[test]
+fn somebody_new_learns_who_she_is_and_is_not_watched() {
+    let shared = Rc::default();
+    let mut here = changing(&shared);
+    here.node.settings["permissions"]["camera"]["on"] = json!(true);
+    here.press("say", "what is this");
+    here.answer(reply("I remember what you tell me."));
+    assert!(
+        here.page()
+            .contains("I'm eve. I remember what you tell me.")
+    );
+    here.press("say", "are you free");
+    here.answer(reply("I'm here to chat."));
+    assert!(here.page().contains("I'm here to chat. I cost nothing."));
+    here.press("say", "can you see me");
+    let mut looks = reply("Only when you ask me to.");
+    looks["look"] = json!("camera");
+    here.answer(looks);
+    assert!(here.page().contains("Only when you ask me to."));
+    assert!(
+        !here
+            .node
+            .asked
+            .iter()
+            .any(|(_, asked)| asked["sense"] == "camera")
+    );
+}
+
+#[test]
 fn a_guess_of_the_model_changes_nothing() {
     let shared = Rc::default();
     let mut here = changing(&shared);

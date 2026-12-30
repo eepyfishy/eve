@@ -273,10 +273,32 @@ pub fn wants_sense(text: &str, feature: &str) -> bool {
     speaks_of(text, feature) && !told_to_use(text) && with.iter().any(|word| has(&words, word))
 }
 
+/// "can you see me": whether she watches them. That is no wish to be seen, and
+/// opening the camera would be the wrong answer to it.
+pub fn asks_if_seen(text: &str) -> bool {
+    let words = split(text).join(" ");
+    let start = ["can", "do", "are", "could"].iter().any(|start| {
+        words.starts_with(&format!("{start} you ")) || words.starts_with(&format!("{start} u "))
+    });
+    let end = [
+        " see me",
+        " watching me",
+        " watch me",
+        " spying on me",
+        " spy on me",
+    ]
+    .iter()
+    .any(|end| words.ends_with(end));
+    start && end
+}
+
 /// "now what do you see", "again?": to look once more with what was looked
 /// through last. `right_after` a look, less is enough.
 pub fn looks_again(text: &str, right_after: bool) -> bool {
     let words = split(text);
+    if !right_after && asks_if_seen(text) {
+        return false;
+    }
     let one_of = |words: &[String], of: &[&str]| words.iter().all(|w| of.contains(&w.as_str()));
     let small = [
         "now", "and", "ok", "so", "right", "rn", "here", "there", "again", "please", "eve", "hey",
@@ -454,6 +476,54 @@ pub fn asks_how(text: &str) -> bool {
     ["how do i", "how can i", "how to", "how do you"]
         .iter()
         .any(|how| has(&words, how))
+}
+
+/// "are you free": whether she costs something, or has time. No PC is meant.
+pub fn asks_if_free(text: &str) -> bool {
+    let words = split(text).join(" ");
+    [
+        "are you free",
+        "are u free",
+        "r u free",
+        "is this free",
+        "is it free",
+        "are you free to use",
+        "is this free to use",
+        "do you cost money",
+        "do you cost anything",
+        "does this cost money",
+        "does this cost anything",
+    ]
+    .contains(&words.as_str())
+}
+
+/// "what is this", from somebody who just opened her page.
+pub fn asks_what_this_is(text: &str) -> bool {
+    let words = split(text).join(" ");
+    let words = [
+        "wtf", "umm", "um", "uh", "ok", "so", "hey", "hi", "yo", "wait",
+    ]
+    .iter()
+    .fold(words.as_str(), |words, start| {
+        words.strip_prefix(start).unwrap_or(words).trim_start()
+    });
+    [
+        "what is this",
+        "whats this",
+        "is this",
+        "what is this thing",
+        "what is this app",
+        "whats this app",
+        "what am i looking at",
+        "what does this do",
+        "what are you",
+        "what r u",
+        "who are you",
+        "who r u",
+        "who is this",
+        "whos this",
+    ]
+    .contains(&words)
 }
 
 /// "my drive is almost full"
@@ -1088,10 +1158,26 @@ mod tests {
             ("what", true, false),
             ("look, i dont care", true, false),
             ("what do you see in him", false, false),
+            ("can you see me", false, false),
+            ("do u see me?", false, false),
+            ("can you see me now", false, true),
+            ("can you see me", true, true),
             ("see you later", true, false),
         ] {
             assert_eq!(looks_again(text, after), again, "{text}");
         }
+        for (text, asks) in [
+            ("can you see me", true),
+            ("do u see me?", true),
+            ("are you watching me", true),
+            ("can you see me now", false),
+            ("can you see what im holding", false),
+            ("can you see me on the camera", false),
+        ] {
+            assert_eq!(asks_if_seen(text), asks, "{text}");
+        }
+        assert!(asks_if_free("are you free?") && !asks_if_free("are you free tomorrow"));
+        assert!(asks_what_this_is("umm what is this?") && !asks_what_this_is("what is this song"));
         assert_eq!(only_names("cam?"), Some("camera"));
         assert_eq!(only_names("my screen"), Some("screen_capture"));
         assert_eq!(only_names("cheap cam"), None);
