@@ -11,8 +11,9 @@ use crate::settings::{
     wants_sense,
 };
 use crate::tasks::{self, Can, Do, Job, Task};
+use crate::trial::{Found, Models, Trial};
 use crate::watch::{KINDS, Watch};
-use crate::{habits, mind, name, page, sums, units};
+use crate::{habits, mind, name, page, sums, trial, units};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,6 +23,10 @@ const FRESH: i64 = 60 * MINUTE;
 /// How soon she tries again when no model could be asked, such as while the PC
 /// that lends one is off; later ones wait as long as the last.
 const TRIES: [i64; 4] = [MINUTE / 6, MINUTE / 2, MINUTE, 2 * MINUTE];
+/// How long after they talked she tries a new model.
+const TRIAL_AFTER: i64 = 2 * MINUTE;
+/// And when it could not be asked.
+const TRIAL_AGAIN: i64 = 10 * MINUTE;
 /// Another node's news is worth a notice only for this long.
 const NEWS: i64 = 15 * MINUTE;
 /// From how many percent on the page says how full her memory is, and from
@@ -67,6 +72,13 @@ pub struct Eve {
     tries: usize,
     /// Whether eefn takes a temperature with a question.
     steady: bool,
+    /// The model that answered last, by its name.
+    pub model: Option<String>,
+    /// What each model she thought with can do.
+    pub models: Models,
+    pub trial: Option<Trial>,
+    /// When she goes on with it.
+    trial_at: Option<i64>,
     /// What she kept about what she just said she does not know.
     kept: Option<String>,
     /// The person pressed "forget everything about me" once.
@@ -275,6 +287,10 @@ impl Eve {
             later: None,
             tries: 0,
             steady: true,
+            model: None,
+            models: Models::default(),
+            trial: None,
+            trial_at: None,
             kept: None,
             sure: false,
             new_name: false,
@@ -338,7 +354,8 @@ impl Eve {
 
     /// How long until she tries again by herself.
     pub fn waits(&self) -> Option<std::time::Duration> {
-        let left = self.later? - (self.clock)();
+        let next = [self.later, self.trial_at].into_iter().flatten().min()?;
+        let left = next - (self.clock)();
         Some(std::time::Duration::from_millis(left.max(0) as u64))
     }
 
@@ -354,14 +371,23 @@ impl Eve {
             Some("status") => self.status(eef, line)?,
             Some("job") => self.job(eef, line)?,
             Some("later") => {
-                self.later = None;
-                if let Some(person) = self.person.clone() {
+                // Whichever comes first is meant.
+                let tries = self
+                    .trial_at
+                    .filter(|at| self.later.is_none_or(|l| *at < l));
+                if tries.is_some() {
+                    self.trial_at = None;
+                    self.try_model(eef)?;
+                } else if self.later.take().is_some()
+                    && let Some(person) = self.person.clone()
+                {
                     let memory = Memory::load(eef, &person)?;
                     self.think(eef, &memory)?;
                 }
             }
             Some("group") => {}
             Some(_) => return Ok(()),
+            None if self.tries_with(line) => self.tried(eef, line)?,
             None => match self.groups.thought(eef, line) {
                 Ok(false) => self.thought(eef, line)?,
                 done => {
@@ -387,7 +413,7 @@ impl Eve {
     fn in_groups(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
         self.about(eef)?;
         self.groups.load(eef, self.uses.contains("groups"));
-        if self.thinking.is_none() && self.uses.contains("models") {
+        if self.thinking.is_none() && !self.is_trying() && self.uses.contains("models") {
             let now = (self.clock)();
             let words = clock::words(&*self.zone, now);
             self.groups.think(eef, &self.node, now, &words);
@@ -451,6 +477,7 @@ impl Eve {
                 }
                 self.think(eef, &memory)?;
             }
+            ("try-model", _) => self.try_again(eef)?,
             ("not-that" | "that-again", Some(person)) => {
                 let memory = Memory::load(eef, &person)?;
                 let mut habits = memory.habits.clone();
@@ -1018,6 +1045,7 @@ impl Eve {
         let asked = memory.help.as_ref() == Some(&last.key);
         let mine = last.is.node == self.node;
         if self.thinking.is_some()
+            || self.is_trying()
             || self.groups.is_thinking()
             || (self.clock)() - last.at_ms > FRESH
             || !(mine || asked)
@@ -1092,6 +1120,8 @@ impl Eve {
         let left = clock::to_new_year(&*self.zone, (self.clock)());
         let now = format!("{now}, and New Year's Day is in {left} days");
         let nodes = self.watch.words((self.clock)());
+        // One that does the wrong things does none.
+        let talks = talks || self.only_talks();
         let mut can = if self.uses.contains("jobs") && !talks {
             // Not knowing it only means that she cannot offer it now.
             let open = eef.call("job.commands", json!({})).unwrap_or_default();
@@ -1348,6 +1378,14 @@ impl Eve {
             // Another person's PC thinks for her here, and they need it.
             let why = "the PC I think on is in use right now, such as for a game";
             return self.ask_others(eef, &memory, &thinking.key, why);
+        }
+        if let Ok(result) = &result {
+            self.answers_with(eef, result);
+            if self.only_talks() && !thinking.can.is_empty() {
+                // It was asked before she knew: once more, only to talk.
+                let (key, history) = (thinking.key, thinking.history);
+                return self.begin(eef, &memory, key, history, Again::First);
+            }
         }
         let answered = result.is_ok();
         let mut result = result.and_then(|result| mind::understand(&result));
@@ -2021,6 +2059,136 @@ impl Eve {
                 self.ask_others(eef, &memory, &thinking.key, &why)
             }
         }
+    }
+
+    fn is_trying(&self) -> bool {
+        self.trial.as_ref().is_some_and(|trial| trial.id.is_some())
+    }
+
+    fn tries_with(&self, line: &Value) -> bool {
+        self.is_trying() && line["id"].as_u64() == self.trial.as_ref().and_then(|trial| trial.id)
+    }
+
+    /// Whether the model she thinks with is only good for talking.
+    fn only_talks(&self) -> bool {
+        let found = self.model.as_ref().and_then(|model| self.models.of(model));
+        found.is_some_and(|found| !found.works())
+    }
+
+    /// A model answered. One she does not know is tried when they are done.
+    fn answers_with(&mut self, eef: &mut dyn Eef, answer: &Value) {
+        let Some(model) = answer["model"].as_str().filter(|name| !name.is_empty()) else {
+            return;
+        };
+        if self.model.as_deref() != Some(model) {
+            let held = eef.call("store.get", json!({"name": trial::NAME}));
+            self.models = Models::read(&held.unwrap_or_default()["data"]);
+            self.model = Some(model.into());
+            self.trial = None;
+            self.trial_at = None;
+        }
+        if self.models.of(model).is_none() {
+            self.trial_at = Some((self.clock)() + TRIAL_AFTER);
+        }
+    }
+
+    /// Ask the model the next made-up thing, unless someone needs it.
+    fn try_model(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        let Some(model) = self.model.clone() else {
+            return Ok(());
+        };
+        self.about(eef)?;
+        if self.is_trying() || self.models.of(&model).is_some() || !self.uses.contains("models") {
+            return Ok(());
+        }
+        let now = (self.clock)();
+        if self.thinking.is_some() || self.groups.is_thinking() {
+            self.trial_at = Some(now + TRIAL_AFTER);
+            return Ok(());
+        }
+        let mut trial = self.trial.take().unwrap_or_else(|| Trial::new(model));
+        let mut question = trial.question(&*self.zone, now);
+        if !self.steady
+            && let Some(question) = question.as_object_mut()
+        {
+            question.remove("temperature");
+        }
+        trial.id = Some(eef.begin("model.run", question)?);
+        self.trial = Some(trial);
+        Ok(())
+    }
+
+    fn tried(&mut self, eef: &mut dyn Eef, line: &Value) -> Result<(), String> {
+        let now = (self.clock)();
+        let Some(trial) = &mut self.trial else {
+            return Ok(());
+        };
+        match answer(line) {
+            Ok(answer) if answer["busy"] != true => {
+                if answer["model"].as_str() == Some(&trial.model) {
+                    if let Some(found) = trial.answered(&answer, now) {
+                        let model = trial.model.clone();
+                        self.trial = None;
+                        self.found(eef, model, found)?;
+                    }
+                } else {
+                    // Another model took over: that one is tried next.
+                    self.trial = None;
+                    self.answers_with(eef, &answer);
+                }
+            }
+            // Someone plays, or the model is gone: later, from the same task on.
+            _ => {
+                trial.id = None;
+                self.trial_at = Some(now + TRIAL_AGAIN);
+            }
+        }
+        // Whoever wrote meanwhile goes first.
+        for person in self.people(eef)? {
+            let memory = Memory::load(eef, &person)?;
+            self.think(eef, &memory)?;
+        }
+        if self.trial.is_some() && self.trial_at.is_none() {
+            // The next line may be from someone, so that is read first.
+            self.trial_at = Some(now);
+        }
+        Ok(())
+    }
+
+    fn found(&mut self, eef: &mut dyn Eef, model: String, found: Found) -> Result<(), String> {
+        let works = found.works();
+        self.models.keep(model.clone(), found);
+        eef.call(
+            "store.set",
+            json!({"name": trial::NAME, "data": self.models.data()}),
+        )?;
+        if !works
+            && self.uses.contains("jobs")
+            && let Some(person) = self.person.clone()
+        {
+            let say = format!(
+                "I tried the model I think with now, {model}, on a few made-up tasks, and it got too \
+                 many wrong. So I talk with it, but I don't do things on your nodes. With a stronger \
+                 model I can: you choose it on the Models page of this node."
+            );
+            let memory = Memory::load(eef, &person)?;
+            let key = memory.say(eef, By::Eve, &say, &self.node, false)?;
+            self.told.insert(key);
+        }
+        Ok(())
+    }
+
+    /// Try the model again now, such as after its file was replaced.
+    fn try_again(&mut self, eef: &mut dyn Eef) -> Result<(), String> {
+        if let Some(model) = &self.model
+            && !self.is_trying()
+        {
+            self.models.forget(model);
+            self.trial = None;
+            self.trial_at = None;
+            return self.try_model(eef);
+        }
+        Ok(())
     }
 
     /// What did not work, without anything a person said: this is what eef

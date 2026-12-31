@@ -1673,6 +1673,37 @@ pub fn elsewhere<'a>(tasks: &'a [Task], here: &str, memory: &Memory) -> Option<&
     tasks.iter().find(|task| !named(&task.on))
 }
 
+/// "C:\Notes on Desk" is the folder C:\Notes on the node Desk: a small model
+/// copies both into the path.
+fn without_node<'a>(path: &'a str, node: &str) -> &'a str {
+    let path = path.trim();
+    let end = format!(" on {node}");
+    let at = path.len().saturating_sub(end.len());
+    match (path.get(..at), path.get(at..)) {
+        (Some(folder), Some(last)) if !folder.is_empty() && last.eq_ignore_ascii_case(&end) => {
+            folder.trim_end()
+        }
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_node_is_no_part_of_a_path() {
+    for (path, is) in [
+        (r"C:\Notes on Desk", r"C:\Notes"),
+        (r" C:\Notes on desk ", r"C:\Notes"),
+        (r"C:\Notes", r"C:\Notes"),
+        (r"C:\Notes on Shelf", r"C:\Notes on Shelf"),
+        (r"C:\on Desk", r"C:\on Desk"),
+        (" on Desk", "on Desk"),
+        ("é on Desk", "é"),
+        ("ééé", "ééé"),
+    ] {
+        assert_eq!(without_node(path, "Desk"), is, "{path}");
+    }
+}
+
 /// Whether the file or folder was spoken of at all. A small model that is
 /// told of "my notes" makes up where they are.
 pub fn spoken(path: &str, memory: &Memory) -> bool {
@@ -2086,7 +2117,7 @@ impl Thought {
                 what: chosen.what,
                 node: on.node.clone(),
                 on: on.name.clone(),
-                path: chosen.path.trim().into(),
+                path: without_node(&chosen.path, &on.name).into(),
                 text: chosen.text.clone(),
             })
         });

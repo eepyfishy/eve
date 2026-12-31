@@ -2332,3 +2332,82 @@ fn everyone_calls_her_as_they_like() {
     assert!(here.page().contains("Write to Mochi"));
     here.check();
 }
+
+#[test]
+fn a_new_model_is_tried_once_when_nobody_needs_it() {
+    let shared: Rc<RefCell<Shared>> = Rc::default();
+    let mut here = doing(&shared);
+    // As eefn answers, with the name of the model.
+    let with = |here: &mut Place, model: &str, thought: Value| {
+        let (id, _) = here.node.asked.last().unwrap().clone();
+        here.hear(
+            json!({"id": id, "result": {"text": thought.to_string(), "complete": true,
+            "model": model}}),
+        );
+    };
+    let tasks = |here: &Place| {
+        let (_, question) = here.node.asked.last().unwrap();
+        question["schema"]["properties"]["tasks"].is_object()
+    };
+    here.press("say", "hi");
+    assert!(tasks(&here));
+    with(&mut here, "small", reply("Hi Mika."));
+    assert!(here.page().contains("when you're not writing"));
+    let wait = here.eve.waits().unwrap().as_millis() as i64;
+    assert_eq!(wait, 2 * MINUTE);
+    NOW.set(now() + wait);
+    here.hear(json!({"event": "later"}));
+    let (first, question) = here.node.asked.last().unwrap().clone();
+    assert_eq!(question["waited_for"], false);
+    assert!(!question.to_string().contains("Mika"), "nothing of anyone");
+    // Someone writes: they come right after this one task.
+    here.press("say", "are you there?");
+    assert_eq!(here.node.asked.last().unwrap().0, first);
+    with(&mut here, "small", reply("Sure."));
+    assert!(
+        here.node
+            .asked
+            .last()
+            .unwrap()
+            .1
+            .to_string()
+            .contains("are you there?")
+    );
+    with(&mut here, "small", reply("Yes."));
+    // It goes on where it was, and gives way to a game.
+    NOW.set(now() + here.eve.waits().unwrap().as_millis() as i64);
+    here.hear(json!({"event": "later"}));
+    let (id, question) = here.node.asked.last().unwrap().clone();
+    assert!(question.to_string().contains("dinner is ready"));
+    here.hear(json!({"id": id, "result": {"busy": true}}));
+    assert_eq!(here.eve.waits().unwrap().as_millis() as i64, 10 * MINUTE);
+    NOW.set(now() + 10 * MINUTE);
+    here.hear(json!({"event": "later"}));
+    for _ in 1..10 {
+        with(&mut here, "small", reply("Sure."));
+        if here.eve.waits().is_some() {
+            here.hear(json!({"event": "later"}));
+        }
+    }
+    assert!(here.eve.waits().is_none());
+    assert!(here.page().contains("Only for talking: it got 1 of 10"));
+    assert!(here.page().contains("I don't do things on your nodes"));
+    // From now on it only talks, and is not tried again, also after a restart.
+    here.press("say", "open notepad");
+    assert!(!tasks(&here));
+    with(&mut here, "small", reply("I can't do that."));
+    assert!(here.eve.waits().is_none());
+    here.again();
+    here.press("say", "open notepad on Shelf please");
+    let before = here.node.asked.len();
+    with(&mut here, "small", task("show_notice", "N2", "", "notepad"));
+    assert_eq!(here.node.asked.len(), before + 1, "once more, only to talk");
+    assert!(!tasks(&here) && here.node.jobs.is_empty());
+    with(&mut here, "small", reply("I can't do that."));
+    // Another model may do things until it is known better.
+    here.press("say", "and now?");
+    with(&mut here, "large", reply("Now I can."));
+    assert!(here.eve.waits().is_some());
+    here.press("say", "good");
+    assert!(tasks(&here));
+}

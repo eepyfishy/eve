@@ -28,6 +28,8 @@ and everything planned is in the
 ## Good to know
 
 - **She can be wrong.** Her answers come from an AI model. Check what matters.
+- **She tries each new model once.** A few made-up tasks show whether it can do things for
+  you. With one that gets too many wrong she only talks. Her page shows the result.
 - **Your memories stay on your own PCs.** If a friend lends you their model, their PC
   reads what you write to her, because it does the thinking.
 - **Almost everything is off at first.** She gets only what you allow, and you can

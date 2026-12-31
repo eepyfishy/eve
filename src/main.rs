@@ -15,6 +15,7 @@ mod sums;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod trial;
 mod units;
 mod watch;
 mod world;

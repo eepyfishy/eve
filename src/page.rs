@@ -294,6 +294,33 @@ pub fn person(
         (false, None) => "Waiting for you.".to_owned(),
     };
     blocks.push(json!({"type": "text", "quiet": true, "text": doing}));
+    if let Some(model) = &eve.model {
+        let (text, again) = match eve.models.of(model) {
+            _ if eve.trial.is_some() => ("I'm trying it on a few made-up tasks.".to_owned(), false),
+            Some(found) => {
+                let is = if found.works() {
+                    "Works for me"
+                } else {
+                    "Only for talking"
+                };
+                let (good, of) = (found.good, found.of);
+                (
+                    format!("{is}: it got {good} of {of} made-up tasks right."),
+                    true,
+                )
+            }
+            None => (
+                "I'll try it on a few made-up tasks when you're not writing.".into(),
+                false,
+            ),
+        };
+        let mut item = json!({"id": "model", "title": model, "text": text});
+        if again {
+            item["buttons"] = json!([button("try-model", "Try again", "", "plain")]);
+        }
+        blocks.push(json!({"type": "heading", "text": "The model I think with"}));
+        blocks.push(json!({"type": "list", "items": [item]}));
+    }
     let misses = misses["notes"].as_array().into_iter().flatten().rev().map(|note| {
         let data = &note["change"]["data"];
         json!({"id": crate::memory::key(&note["id"]), "title": tried(&data["what"]), "text": data["why"]})
