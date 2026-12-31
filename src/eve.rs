@@ -1159,6 +1159,14 @@ impl Eve {
             }
             _ => {}
         }
+        let theirs = memory.thread.iter().filter(|said| said.is.by == By::Person);
+        let theirs = theirs.map(|said| said.is.text.as_str()).collect::<Vec<_>>();
+        if let Some(left) = sums::left_over(&theirs) {
+            mind::hint(
+                &mut question,
+                &format!("with that they have {left} left. Say so in a few words."),
+            );
+        }
         if let Some(is) = units::converted(mind::newest(memory)) {
             mind::hint(&mut question, &format!("{is}. Say it in their words."));
         }
@@ -1423,7 +1431,10 @@ impl Eve {
                 if mind::yes_or_no(mind::newest(&memory)) == Some(true) {
                     wishes.retain(|wish| !matches!(wish, Wish::StopRoutine { .. }));
                 }
-                mind::on_other_days(&memory, &mut wishes);
+                let days = mind::on_other_days(&memory, &mut wishes);
+                if let Some(real) = &days {
+                    thought.to_person = real.clone();
+                }
                 let replaced = mind::replaced(&memory, &mut wishes);
                 for old in &replaced {
                     memory.forget(eef, &old.note)?;
@@ -1455,7 +1466,8 @@ impl Eve {
                     wishes.retain(|wish| !stops(wish));
                 }
                 let hourly = mind::hourly(mind::newest(&memory));
-                if hourly {
+                let seldom = mind::seldom(mind::newest(&memory));
+                if hourly || seldom {
                     // Said as a time of day it would be a guess.
                     wishes.retain(|wish| !matches!(wish, Wish::Routine { .. }));
                 }
@@ -1869,7 +1881,14 @@ impl Eve {
                            at set times of the day. Which times would suit you?"
                         .into();
                 }
-                if let Some(later) = later {
+                if seldom && did.is_empty() {
+                    say = "I can't repeat something every month, year or second week yet. I can remind you once, \
+                           or on set days of every week. What would suit you?"
+                        .into();
+                }
+                if let Some(days) = days {
+                    say = days;
+                } else if let Some(later) = later {
                     say = later;
                 } else if over && times.is_empty() {
                     say = "That time is over already. When should I say it instead?".into();

@@ -140,6 +140,158 @@ fn figures(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
+const MONEY: [&str; 16] = [
+    "euro", "euros", "eur", "dollar", "dollars", "usd", "bucks", "pounds", "quid", "gbp", "baht",
+    "yen", "francs", "\u{20ac}", "$", "\u{a3}",
+];
+
+/// What they have left after what they wrote they spent and got, as in "i have
+/// 50 euros", "spent 12 on lunch", "and 20 on gas". Oldest first. One figure
+/// that is not plain, and this is nothing.
+pub fn left_over(said: &[&str]) -> Option<String> {
+    let split = |text: &str| -> Vec<String> {
+        let mut low = text.to_lowercase();
+        for sign in ["\u{20ac}", "$", "\u{a3}"] {
+            low = low.replace(sign, &format!(" {sign} "));
+        }
+        let words = low.split_whitespace();
+        let words = words.map(|word| word.trim_matches(|c: char| ".,!;)(".contains(c)).to_owned());
+        words.filter(|word| !word.is_empty()).collect()
+    };
+    let figure = |word: &str| {
+        word.starts_with(|c: char| c.is_ascii_digit())
+            .then(|| figure_of(word))
+            .flatten()
+    };
+    let has =
+        |words: &[String], names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    let start = |words: &[String]| {
+        let text = words.join(" ");
+        let own = [
+            "i have ",
+            "i've got ",
+            "ive got ",
+            "i got ",
+            "my budget is ",
+            "i only have ",
+        ];
+        let own = own.iter().any(|own| text.starts_with(own));
+        let money = words.iter().find(|word| MONEY.contains(&word.as_str()))?;
+        let [amount] = words
+            .iter()
+            .filter_map(|word| figure(word))
+            .collect::<Vec<_>>()[..]
+        else {
+            return None;
+        };
+        (own && !text.contains('?')).then(|| (amount, money.clone()))
+    };
+    let from = said
+        .iter()
+        .rposition(|text| start(&split(text)).is_some())?;
+    let (mut left, money) = start(&split(said[from]))?;
+    let (newest, mut changed) = (said.len() - 1, false);
+    for (at, text) in said.iter().enumerate().skip(from + 1) {
+        let words = split(text);
+        if !text.contains(|c: char| c.is_ascii_digit()) {
+            let asks = words.join(" ");
+            let asks = ["left", "do i have now", "do i still have", "remain"]
+                .iter()
+                .any(|word| asks.contains(word));
+            if at == newest && !(asks && changed) {
+                return None;
+            }
+            continue;
+        }
+        let places = words
+            .iter()
+            .enumerate()
+            .filter_map(|(at, word)| Some((at, figure(word)?)));
+        let [(place, amount)] = places.collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let after = words
+            .iter()
+            .skip(place + 1)
+            .find(|word| !MONEY.contains(&word.as_str()));
+        let after = after.map_or("", String::as_str);
+        let plain = [
+            "",
+            "on",
+            "for",
+            "at",
+            "in",
+            "from",
+            "more",
+            "today",
+            "yesterday",
+            "too",
+        ]
+        .contains(&after);
+        let others = [
+            "he", "she", "they", "we", "sister", "brother", "friend", "mom", "dad", "back", "me",
+            "if", "would",
+        ];
+        if !plain || text.contains(['?', '%', ':']) || has(&words, &others) {
+            return None;
+        }
+        let first = words.first().map_or("", String::as_str);
+        let goes_on = ["and", "another", "then", "plus"].contains(&first)
+            && place < 3
+            && ["on", "for"].contains(&after);
+        let got = has(&words, &["found", "earned", "received", "won", "got"]);
+        if has(&words, &["spent", "paid"]) && !got || goes_on && !got {
+            left -= amount;
+        } else if got && !has(&words, &["for", "spent", "paid", "bought"]) {
+            left += amount;
+        } else {
+            return None;
+        }
+        changed = true;
+    }
+    (changed && left >= 0.0).then(|| match money.chars().count() {
+        1 => format!("{money}{}", written(left)),
+        _ => format!("{} {money}", written(left)),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn what_is_left_over_is_counted() {
+    let left = |said: &[&str]| left_over(said);
+    let week = [
+        "i have 50 euros this week",
+        "spent 12 on lunch",
+        "and 20 on gas",
+        "found 5 in my jacket",
+        "how much is left",
+    ];
+    assert_eq!(left(&week[..1]), None);
+    assert_eq!(left(&week[..2]).as_deref(), Some("38 euros"));
+    assert_eq!(left(&week[..3]).as_deref(), Some("18 euros"));
+    assert_eq!(left(&week[..4]).as_deref(), Some("23 euros"));
+    assert_eq!(left(&week).as_deref(), Some("23 euros"));
+    assert_eq!(
+        left(&["i have $100", "nice", "paid $12.50 for a book"]).as_deref(),
+        Some("$87.5")
+    );
+    for other in [
+        "bought 3 apples",
+        "spent 2 hours on it",
+        "my sister spent 12",
+        "got a coffee for 5",
+        "found a jacket for 20",
+        "remind me at 7",
+        "what is the weather",
+        "spent 12 or 13",
+        "and 20 more people came",
+        "spent 80 on shoes",
+    ] {
+        assert_eq!(left(&["i have 50 euros", other]), None, "{other}");
+    }
+    assert_eq!(left(&["i have 3 cats", "spent 12 on food"]), None);
+}
+
 /// Whether `said` is `is`, as far as it was rounded.
 fn near(said: &str, is: f64) -> bool {
     let decimals = said

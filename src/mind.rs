@@ -2501,41 +2501,301 @@ fn only_days(words: &str) -> Vec<String> {
     {
         return vec![];
     }
-    let words = low.split(|c: char| !c.is_alphabetic()).collect::<Vec<_>>();
-    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
-    let all = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    let named: [&[&str]; 7] = [
-        &["monday", "mondays"],
-        &["tuesday", "tuesdays"],
-        &["wednesday", "wednesdays"],
-        &["thursday", "thursdays"],
-        &["friday", "fridays"],
-        &["saturday", "saturdays"],
-        &["sunday", "sundays"],
-    ];
-    let week = has(&["weekday", "weekdays", "workdays"]);
-    let end = has(&["weekend", "weekends"]);
-    let days = all.iter().enumerate();
-    let days = days.filter(|(at, _)| week && *at < 5 || end && *at > 4 || has(named[*at]));
-    days.map(|(_, day)| (*day).to_owned()).collect()
+    days_in(&low)
 }
 
-/// They gave other days for a routine, and the model only stops it: then it is
-/// the same one on those days.
-pub fn on_other_days(memory: &Memory, wishes: &mut Vec<Wish>) {
-    let days = only_days(newest(memory));
-    let [Wish::StopRoutine { note, .. }] = &wishes[..] else {
-        return;
-    };
-    if days.is_empty() || !changes(newest(memory)) {
-        return;
+fn days_in(low: &str) -> Vec<String> {
+    let words = low.split(|c: char| !c.is_alphabetic()).collect::<Vec<_>>();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    let week = has(&["weekday", "weekdays", "workdays"]);
+    let end = has(&["weekend", "weekends"]);
+    let days = crate::clock::DAYS.iter().zip(NAMES).enumerate();
+    let days = days.filter(|(at, (_, name))| {
+        week && *at < 5
+            || end && *at > 4
+            || words
+                .iter()
+                .any(|word| word.strip_suffix('s').unwrap_or(word) == *name)
+    });
+    days.map(|(_, (day, _))| (*day).to_owned()).collect()
+}
+
+const NAMES: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// Fewer or more days for one that comes back.
+#[derive(Debug, PartialEq)]
+enum Days {
+    Without(Vec<String>),
+    Also(Vec<String>),
+}
+
+/// "skip weekends", "add saturday". Any other word that is not in its own
+/// title may mean something else, so then this is nothing.
+fn fewer_or_more(words: &str, title: &str) -> Option<Days> {
+    let low = words.to_lowercase();
+    let days = days_in(&low);
+    if days.is_empty() || one_day(words) {
+        return None;
     }
-    let Some(kept) = memory.routines.iter().find(|kept| kept.note == *note) else {
-        return;
+    let words = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let without = [
+        "skip", "except", "without", "not", "no", "leave", "drop", "remove",
+    ];
+    let also = ["add", "also", "plus", "too"];
+    let around = [
+        "on", "but", "out", "and", "as", "well", "please", "pls", "ok", "okay", "the", "it",
+        "just", "can", "you", "for", "every", "to", "my", "weekday", "weekdays", "workdays",
+        "weekend", "weekends",
+    ];
+    let title = title.to_lowercase();
+    let title = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| *word != "reminder")
+        .collect::<Vec<_>>();
+    let known = |word: &&str| {
+        without.contains(word)
+            || also.contains(word)
+            || around.contains(word)
+            || title.contains(word)
+            || NAMES.contains(&word.strip_suffix('s').unwrap_or(word))
+    };
+    if !words.iter().all(|word| known(word)) {
+        return None;
+    }
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    match (has(&without), has(&also)) {
+        (true, false) => Some(Days::Without(days)),
+        (false, true) => Some(Days::Also(days)),
+        _ => None,
+    }
+}
+
+/// "skip tomorrow", "not today": one time only, and not all of it.
+fn one_day(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let has = |names: &[&str]| names.iter().any(|name| low.contains(name));
+    let no = has(&[
+        "skip",
+        "don't",
+        "dont",
+        "don\u{2019}t",
+        "not ",
+        "stop",
+        "cancel",
+        "leave out",
+        "no ",
+    ]);
+    let once = has(&[
+        "today",
+        "tonight",
+        "tomorrow",
+        "this week",
+        "next week",
+        "this time",
+        "just once",
+    ]);
+    let ends = |name: &str| {
+        low.split(|c: char| !c.is_alphabetic())
+            .any(|word| word == name)
+    };
+    let named = NAMES.iter().any(|name| ends(name)) || ends("weekend");
+    no && once || low.contains("skip") && named && !low.contains("every")
+}
+
+/// They gave other days for a routine: it is the same one on those days, and
+/// never a reason to stop it. This is what to say then.
+pub fn on_other_days(memory: &Memory, wishes: &mut Vec<Wish>) -> Option<String> {
+    let words = newest(memory);
+    let stopped = |wishes: &[Wish], kept: &Kept<Routine>| {
+        wishes
+            .iter()
+            .any(|wish| matches!(wish, Wish::StopRoutine { note, .. } if *note == kept.note))
+    };
+    let repeating = memory.routines.iter().filter(|kept| kept.is.when.repeats());
+    let repeating = repeating.collect::<Vec<_>>();
+    if one_day(words) {
+        let before = wishes.len();
+        let still = repeating
+            .iter()
+            .filter(|kept| stopped(wishes, kept))
+            .map(|kept| kept.note.clone());
+        let still = still.collect::<Vec<_>>();
+        wishes
+            .retain(|wish| !matches!(wish, Wish::StopRoutine { note, .. } if still.contains(note)));
+        // Said alone it is about a reminder, also where the model only chats.
+        let alone =
+            words.to_lowercase().starts_with("skip") && words.split_whitespace().count() < 5;
+        let alone = alone && !repeating.is_empty();
+        return (wishes.len() < before || alone).then(|| {
+            "I can't leave out a single day yet, so I changed nothing. I can leave out a day of every week, as in \
+             \"skip Mondays\", or stop it."
+                .into()
+        });
+    }
+    // A single one can still become one for some days.
+    let mut chosen = memory
+        .routines
+        .iter()
+        .filter(|kept| stopped(wishes, kept))
+        .collect::<Vec<_>>();
+    if chosen.is_empty() {
+        let low = words.to_lowercase();
+        let said = low
+            .split(|c: char| !c.is_alphanumeric())
+            .collect::<Vec<_>>();
+        let small = [
+            "", "the", "to", "my", "a", "and", "for", "on", "it", "reminder",
+        ];
+        let named = |kept: &&&Kept<Routine>| {
+            let title = kept.is.title.to_lowercase();
+            title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| !small.contains(&word) && said.contains(&word))
+        };
+        chosen = repeating.iter().filter(named).copied().collect();
+    }
+    if chosen.is_empty() {
+        chosen = repeating.clone();
+    }
+    let [kept] = chosen[..] else {
+        return None;
     };
     let mut routine = kept.is.clone();
+    let was = routine.when.days.clone();
+    let change = fewer_or_more(words, &routine.title).filter(|_| kept.is.when.repeats());
+    let days = match change {
+        Some(Days::Without(days)) => was
+            .iter()
+            .filter(|day| !days.contains(day))
+            .cloned()
+            .collect(),
+        Some(Days::Also(days)) => {
+            let all = crate::clock::DAYS.iter().map(|day| (*day).to_owned());
+            all.filter(|day| was.contains(day) || days.contains(day))
+                .collect()
+        }
+        None => {
+            let days = only_days(words);
+            if days.is_empty()
+                || !changes(words)
+                || !matches!(wishes[..], [Wish::StopRoutine { .. }])
+            {
+                return None;
+            }
+            days
+        }
+    };
+    wishes.retain(|wish| !matches!(wish, Wish::StopRoutine { .. } | Wish::Routine { .. }));
+    if days.is_empty() {
+        return Some("That would leave no day at all, so I changed nothing. Should it stop? Then tell me to stop it.".into());
+    }
     (routine.when.days, routine.when.date) = (days, String::new());
-    wishes.push(Wish::Routine { routine });
+    let say = format!("Okay. {}: {}", routine.title, routine.when.words());
+    if routine.when.days != was {
+        let (note, title) = (kept.note.clone(), routine.title.clone());
+        wishes.extend([Wish::StopRoutine { note, title }, Wish::Routine { routine }]);
+    }
+    Some(say)
+}
+
+/// "every month", "every other week": more seldom than a week, which she
+/// cannot do yet.
+pub fn seldom(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let asks = ["remind", "alarm", "wake me", "notify"]
+        .iter()
+        .any(|word| low.contains(word));
+    let long = [
+        "month",
+        "year",
+        "quarter",
+        "other",
+        "second",
+        "two weeks",
+        "2 weeks",
+        "three weeks",
+        "3 weeks",
+        "third",
+    ];
+    let every = ["every ", "each ", "once a "].iter().any(|every| {
+        low.split(every)
+            .skip(1)
+            .any(|rest| long.iter().any(|word| rest.starts_with(word)))
+    });
+    asks && (every || low.contains("monthly") || low.contains("yearly") || low.contains("biweekly"))
+}
+
+#[test]
+fn knows_fewer_and_more_days() {
+    let end = || vec!["sat".to_owned(), "sun".to_owned()];
+    for words in [
+        "skip weekends",
+        "not on weekends please",
+        "no weekends",
+        "except saturdays and sundays",
+        "skip weekends for the pills",
+    ] {
+        assert_eq!(
+            fewer_or_more(words, "Take pills"),
+            Some(Days::Without(end())),
+            "{words}"
+        );
+    }
+    assert_eq!(
+        fewer_or_more("add saturday", "Gym"),
+        Some(Days::Also(vec!["sat".into()]))
+    );
+    for words in [
+        "skip monday",
+        "add a meeting on monday",
+        "add milk",
+        "delete the monday reminder",
+        "only on mondays",
+        "add monday at 9",
+    ] {
+        assert_eq!(fewer_or_more(words, "Gym"), None, "{words}");
+    }
+    for words in [
+        "skip tomorrow",
+        "dont remind me today",
+        "skip monday",
+        "skip it this week",
+    ] {
+        assert!(one_day(words), "{words}");
+    }
+    for words in [
+        "skip mondays",
+        "skip every monday",
+        "stop it",
+        "remind me tomorrow",
+    ] {
+        assert!(!one_day(words), "{words}");
+    }
+    for words in [
+        "remind me every month on the 1st",
+        "remind me every other week",
+        "a yearly reminder",
+    ] {
+        assert!(seldom(words), "{words}");
+    }
+    for words in [
+        "remind me every monday",
+        "i get paid every month",
+        "remind me on the 1st",
+    ] {
+        assert!(!seldom(words), "{words}");
+    }
 }
 
 /// Whether they say a time of day and nothing about days, as in "7pm" or

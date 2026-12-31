@@ -634,6 +634,16 @@ fn what_is_plain_starts_changes_and_stops_at_once() {
     here.press("say", "make it 10");
     here.answer(run("Every day at 10, right?", "10:00", "remind_repeatedly"));
     assert!(here.page().contains("Every Monday at 10:00") && wakes() == 1);
+    // More or fewer days: never a stop, whatever the model makes of it.
+    here.press("say", "add friday");
+    here.answer(run("Added.", "10:00", "remind_once"));
+    assert!(here.page().contains("Every Monday, Friday at 10:00") && wakes() == 1);
+    here.press("say", "skip tomorrow");
+    here.answer(stop.clone());
+    assert!(here.page().contains("leave out a single day yet") && wakes() == 1);
+    here.press("say", "skip fridays");
+    here.answer(stop.clone());
+    assert!(here.page().contains("Okay. Run: Every Monday at 10:00") && wakes() == 1);
     here.press("say", "make it something else");
     here.answer(stop.clone());
     here.answer(stop);
