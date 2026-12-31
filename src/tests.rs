@@ -2087,6 +2087,38 @@ fn her_own_pc_is_known_before_the_list_of_nodes() {
 }
 
 #[test]
+fn a_list_stays_right() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let mut keeps = |words: &str, facts: Value| {
+        here.press("say", words);
+        let mut thought = reply("Noted.");
+        thought["asks"] = json!(["remember"]);
+        thought["remember"] = facts;
+        here.answer(thought);
+        here.press("say", "whats on my shopping list");
+        let (_, asked) = here.node.asked.last().unwrap();
+        let asked = asked["messages"].to_string();
+        here.answer(reply("Those."));
+        asked
+    };
+    let asked = keeps(
+        "my shopping list: milk, eggs and bread",
+        json!(["Shopping list: milk, eggs"]),
+    );
+    assert!(asked.contains("Shopping list") && !asked.contains("Shopping list: milk, eggs"));
+    // The model writes the whole of it again, with what they have.
+    let asked = keeps(
+        "add butter",
+        json!(["Shopping list: milk, eggs, bread, butter"]),
+    );
+    assert!(!asked.contains("bread, butter\\n"));
+    let asked = keeps("i got the milk", json!(["Got the milk"]));
+    assert!(!asked.contains("Got the milk"));
+}
+
+#[test]
 fn an_allergy_comes_up_when_it_is_about_food() {
     let shared = Rc::default();
     let mut here = Place::new("desk", ALL, &shared);

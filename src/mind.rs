@@ -1793,7 +1793,15 @@ impl Thought {
         // She says that it is on the list, so it has to be.
         // Their own words say which one better than a small model does.
         let put = put_on_list(words);
-        if !put.is_empty() {
+        let put = if put.is_empty() {
+            goes_on_with_list(memory).unwrap_or_default()
+        } else {
+            put
+        };
+        // That they got it is no fact about them.
+        if !taken_off_list(memory).is_empty() {
+            facts.clear();
+        } else if !put.is_empty() {
             facts.retain(|fact| on_a_list(fact).is_none());
             facts.extend(put);
         }
@@ -1844,8 +1852,26 @@ impl Thought {
             || wishes.is_empty() && words.to_lowercase().contains("forget everything")
     }
 
+    /// They named one thing to forget, and she found nothing like it.
+    pub fn forgets_nothing(words: &str) -> bool {
+        let low = words.to_lowercase();
+        let one = [
+            "forget that ",
+            "forget my ",
+            "forget about my ",
+            "forget what ",
+        ];
+        let all = ["everything", " all", "about me", "you know", "we "];
+        one.iter().any(|one| low.contains(one)) && !all.iter().any(|all| low.contains(all))
+    }
+
     /// What their newest message says is not so any more.
     pub fn over<'a>(&self, memory: &'a Memory, listed: &[String]) -> Vec<&'a Kept<Fact>> {
+        // "i got the milk": exactly that, whatever the model makes of it.
+        let off = taken_off_list(memory);
+        if !off.is_empty() {
+            return off;
+        }
         // A thing on a list goes without a question, whatever the model calls it.
         let both = [&self.forget[..], &self.no_longer].concat();
         let mut over = meant(memory, listed, &both);
@@ -2130,7 +2156,7 @@ impl Thought {
         let forget = &self.forget[..wanted(Asks::Forget, self.forget.len())];
         let facts = meant(memory, listed, forget)
             .into_iter()
-            .filter(|fact| on_a_list(&fact.is.text).is_none())
+            .filter(|fact| on_a_list(&fact.is.text).is_none() && may_forget(words))
             .map(|fact| Wish::ForgetFact {
                 note: fact.note.clone(),
                 text: fact.is.text.clone(),
@@ -3322,6 +3348,222 @@ fn put_on_list(words: &str) -> Vec<String> {
     let things = words[from..end].replace(" and ", ",");
     let things = things.split(',').map(str::trim).filter(|t| !t.is_empty());
     things.map(|thing| format!("{name}: {thing}")).collect()
+}
+
+/// Whether they say anything of forgetting. After "spent 12 on lunch" a small
+/// model wants to forget what they had before.
+fn may_forget(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let says = [
+        "vergiss",
+        "l\u{f6}sch",
+        "olvida",
+        "borra",
+        "oubli",
+        "efface",
+        "dimentica",
+        "esque\u{e7}",
+        "forget",
+        "delete",
+        "erase",
+        "wipe",
+        "remove",
+        "clear",
+        "remember",
+        "not true",
+        "isn't true",
+        "isnt true",
+        "wrong",
+        "never mind",
+        "nevermind",
+        "scratch",
+        "drop ",
+        "get rid",
+        "don't keep",
+        "dont keep",
+        "don't save",
+        "dont save",
+        "take back",
+        "no longer",
+        "anymore",
+        "any more",
+        "not a ",
+        "yes",
+    ];
+    !words.is_ascii() || says.iter().any(|word| low.contains(word))
+}
+
+/// Whether they may mean to choose a microphone or camera.
+pub fn may_choose_device(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let says = [
+        "mic",
+        "mik",
+        "kam",
+        "c\u{e1}m",
+        "cam",
+        "headset",
+        "use ",
+        "using",
+        "switch",
+        "listen",
+        "hear",
+        "record",
+        "look through",
+    ];
+    !words.is_ascii() || says.iter().any(|word| low.contains(word))
+}
+
+#[test]
+fn nothing_is_forgotten_or_chosen_unasked() {
+    for words in [
+        "forget my locker code",
+        "delete that",
+        "thats not true",
+        "vergiss meinen code",
+    ] {
+        assert!(may_forget(words), "{words}");
+    }
+    for words in ["spent 12 on lunch", "and 20 on gas", "i moved to berlin"] {
+        assert!(!may_forget(words), "{words}");
+    }
+    assert!(may_choose_device("use the webcam") && may_choose_device("switch to the arctis"));
+    assert!(!may_choose_device("write hello into a file"));
+}
+
+/// Things as they are named one after the other.
+fn things(text: &str) -> Vec<String> {
+    let text = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .replace(" and ", ",")
+        .replace(" & ", ",");
+    let each = text.split(',').map(str::trim).map(|thing| {
+        let low = thing.to_lowercase();
+        let small = ["and ", "the ", "some ", "a ", "an "]
+            .iter()
+            .find(|small| low.starts_with(**small));
+        thing[small.map_or(0, |small| small.len())..]
+            .trim()
+            .to_owned()
+    });
+    each.filter(|thing| !thing.is_empty()).collect()
+}
+
+/// What goes on a list when they write the whole of it, "my shopping list:
+/// milk, eggs", or go on with one, "add butter".
+fn goes_on_with_list(memory: &Memory) -> Option<Vec<String>> {
+    let words = newest(memory).trim();
+    let lower = words.to_lowercase();
+    if lower.len() != words.len() || asked(words) {
+        return None;
+    }
+    let on = |name: &str, all: Vec<String>| {
+        let mut name = name.trim().to_owned();
+        if let Some(first) = name.get(..1).map(str::to_uppercase) {
+            name.replace_range(..1, &first);
+        }
+        all.into_iter()
+            .map(|thing| format!("{name}{ON_A_LIST}{thing}"))
+            .collect::<Vec<_>>()
+    };
+    if let Some(at) = lower.find(ON_A_LIST) {
+        let name = lower[..at].trim();
+        let name = [
+            "this is my ",
+            "heres my ",
+            "here's my ",
+            "my ",
+            "the ",
+            "our ",
+        ]
+        .iter()
+        .find_map(|own| name.strip_prefix(own))
+        .unwrap_or(name);
+        let short = (1..4).contains(&name.split_whitespace().count());
+        return short.then(|| on(name, things(&words[at + ON_A_LIST.len()..])));
+    }
+    let mine = memory
+        .thread
+        .iter()
+        .rev()
+        .filter(|said| said.is.by == By::Person);
+    let talked = mine.take(5).any(|said| {
+        crate::settings::speaks_of_list(&said.is.text) || said.is.text.contains(" list:")
+    });
+    let lists = lists(memory);
+    let one = lists.keys().next().filter(|_| talked && lists.len() == 1)?;
+    let more = ["also add ", "and add ", "add ", "put "]
+        .iter()
+        .find_map(|start| lower.strip_prefix(start))?;
+    let all = things(&words[words.len() - more.len()..]);
+    let plain = all.iter().all(|thing| {
+        let low = thing.to_lowercase();
+        let other = [
+            " to ", " on ", " at ", "remind", "alarm", " it", "that", "day",
+        ];
+        thing.split_whitespace().count() < 5
+            && thing.contains(char::is_alphabetic)
+            && !other.iter().any(|word| format!(" {low}").contains(word))
+    });
+    (plain && !all.is_empty()).then(|| on(one, all))
+}
+
+/// The things on their lists that they have now, as in "i got the milk".
+fn taken_off_list(memory: &Memory) -> Vec<&Kept<Fact>> {
+    let words = newest(memory).trim();
+    let lower = words.to_lowercase();
+    let start = [
+        "i got ",
+        "ive got ",
+        "i've got ",
+        "got ",
+        "i bought ",
+        "bought ",
+        "i have ",
+        "remove ",
+        "take ",
+        "cross off ",
+        "delete ",
+        "i already have ",
+        "already have ",
+        "already got ",
+    ];
+    let Some(rest) = start
+        .iter()
+        .find_map(|start| lower.strip_prefix(start))
+        .filter(|_| !asked(words))
+    else {
+        return vec![];
+    };
+    let end = [
+        " off the list",
+        " from the list",
+        " off my list",
+        " from my list",
+        " off",
+        " already",
+        " now",
+        " today",
+    ];
+    let rest = end.iter().fold(rest, |rest, end| {
+        rest.trim_end_matches(['.', '!'])
+            .strip_suffix(end)
+            .unwrap_or(rest)
+    });
+    let mut off = Vec::new();
+    for thing in things(rest) {
+        let same = |fact: &&Kept<Fact>| {
+            fact.is.over_ms.is_none()
+                && on_a_list(&fact.is.text).is_some_and(|(_, on)| on.to_lowercase() == thing)
+        };
+        let found = memory.facts.iter().filter(same).collect::<Vec<_>>();
+        if found.is_empty() {
+            return vec![];
+        }
+        off.extend(found);
+    }
+    off
 }
 
 fn lists(memory: &Memory) -> std::collections::BTreeMap<String, Vec<&str>> {

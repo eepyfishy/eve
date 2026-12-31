@@ -1548,6 +1548,10 @@ impl Eve {
                     .tasks(&thinking.can, &memory)
                     .into_iter()
                     .partition(|task| task.what.changes());
+                changes.retain(|task| {
+                    !matches!(task.what, Do::UseCamera | Do::UseMicrophone)
+                        || mind::may_choose_device(mind::newest(&memory))
+                });
                 // A small model takes "what do you see through my camera?" for
                 // the choice of one.
                 for (choice, sense, feature) in [
@@ -1833,7 +1837,10 @@ impl Eve {
                            A password manager is the right place for it."
                             .into();
                 }
-                if thought.forgets_all(&wishes_kept, mind::newest(&memory)) {
+                let all = thought.forgets_all(&wishes_kept, mind::newest(&memory));
+                if all && mind::Thought::forgets_nothing(mind::newest(&memory)) {
+                    say = "I found nothing like that in what I remember about you, so there is nothing to forget.".into();
+                } else if all {
                     // Never a question with nothing behind it.
                     self.sure = self.person.as_ref() == Some(&memory.person);
                     say = "To make me forget everything about you, press \"Forget everything\" at the \
