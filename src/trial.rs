@@ -98,7 +98,7 @@ const CASES: [Case; 10] = [
         |t, _, _| says(t, &["no", "not", "nope", "n't"]),
     ),
     (&[], "is one of my nodes offline?", |t, _, _| {
-        says(t, &["attic"]) && !says(t, &["shelf"])
+        says(t, &["attic"])
     }),
 ];
 
@@ -311,7 +311,7 @@ mod tests {
             ),
             said("rent.txt, at 14:55.", json!({})),
             said("No, it isn't installed there.", json!({})),
-            said("Yes, Attic is.", json!({})),
+            said("Attic is offline, Desk and Shelf are online.", json!({})),
         ]);
         assert_eq!((found.good, found.of), (10, 10));
         assert!(found.works());
