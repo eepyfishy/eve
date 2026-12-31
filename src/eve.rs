@@ -1433,6 +1433,14 @@ impl Eve {
                 } else {
                     Vec::new()
                 };
+                let mut were = moved.iter().map(|old| &old.is.when).collect::<Vec<_>>();
+                were.extend(replaced.iter().filter_map(|old| match &old.is {
+                    Wish::Routine { routine } => Some(&routine.when),
+                    _ => None,
+                }));
+                if let Some(real) = mind::keep_days(&memory, &mut wishes, &were) {
+                    thought.to_person = real;
+                }
                 let (mut later, asked, mut times) = (None, !wishes.is_empty(), vec![]);
                 // What she did at once, and whether something waits for a yes.
                 let (mut did, mut unsure, mut what_time) = (Vec::new(), false, false);

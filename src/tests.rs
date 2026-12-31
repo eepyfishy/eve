@@ -625,6 +625,15 @@ fn what_is_plain_starts_changes_and_stops_at_once() {
     assert_eq!(here.node.asked.len(), questions + 1, "asked once more");
     here.answer(stop.clone());
     assert!(here.page().contains("Every Monday at 10:00") && wakes() == 1);
+    // Only a time: its days stay, whatever the model makes of them.
+    here.press("say", "make it 11");
+    here.answer(run("Every day at 11, right?", "11:00", "remind_repeatedly"));
+    let page = here.page();
+    assert!(page.contains("Every Monday at 11:00") && wakes() == 1);
+    assert!(!page.contains("Every day at 11"), "nor does she say so");
+    here.press("say", "make it 10");
+    here.answer(run("Every day at 10, right?", "10:00", "remind_repeatedly"));
+    assert!(here.page().contains("Every Monday at 10:00") && wakes() == 1);
     here.press("say", "make it something else");
     here.answer(stop.clone());
     here.answer(stop);

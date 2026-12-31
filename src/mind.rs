@@ -2538,6 +2538,111 @@ pub fn on_other_days(memory: &Memory, wishes: &mut Vec<Wish>) {
     wishes.push(Wish::Routine { routine });
 }
 
+/// Whether they say a time of day and nothing about days, as in "7pm" or
+/// "make it 9 instead". Words that are not known here may be days.
+fn only_time(words: &str) -> bool {
+    let low = words.to_lowercase();
+    let words = low
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let time = |word: &str| {
+        word.starts_with(|c: char| c.is_ascii_digit())
+            && ["", "am", "pm", "h", "uhr"].contains(
+                &word.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == '.'),
+            )
+    };
+    let around = [
+        "at",
+        "am",
+        "pm",
+        "a.m",
+        "p.m",
+        "make",
+        "it",
+        "that",
+        "actually",
+        "no",
+        "instead",
+        "rather",
+        "better",
+        "change",
+        "to",
+        "move",
+        "then",
+        "please",
+        "pls",
+        "ok",
+        "okay",
+        "yes",
+        "yeah",
+        "o'clock",
+        "oclock",
+        "um",
+        "uhr",
+        "lieber",
+        "doch",
+        "bitte",
+        "ja",
+        "a",
+        "las",
+        "mejor",
+        "\u{e0}",
+        "plut\u{f4}t",
+    ];
+    words.iter().filter(|word| time(word)).count() == 1
+        && words.iter().all(|word| time(word) || around.contains(word))
+}
+
+/// They gave only another time for one that comes back: its days stay, whatever
+/// the model makes of them. Where it made others, this is what to say instead
+/// of its own words.
+pub fn keep_days(memory: &Memory, wishes: &mut [Wish], old: &[&When]) -> Option<String> {
+    let [was] = old else {
+        return None;
+    };
+    let mut new = wishes.iter_mut().filter_map(|wish| match wish {
+        Wish::Routine { routine } => Some(routine),
+        _ => None,
+    });
+    let (Some(routine), None) = (new.next(), new.next()) else {
+        return None;
+    };
+    if !was.repeats() || routine.when.days == was.days || !only_time(newest(memory)) {
+        return None;
+    }
+    (routine.when.days, routine.when.date) = (was.days.clone(), String::new());
+    Some(format!("Okay. {}: {}", routine.title, routine.when.words()))
+}
+
+#[test]
+fn a_time_alone_is_known() {
+    for words in [
+        "7pm",
+        "at 7",
+        "19:30",
+        "make it 9 instead",
+        "um 19 Uhr",
+        "7 p.m.",
+        "no, 8",
+    ] {
+        assert!(only_time(words), "{words}");
+    }
+    for words in [
+        "every day at 7",
+        "7pm tomorrow",
+        "in 20",
+        "jeden Tag um 7",
+        "ok",
+        "only on monday at 9",
+        "7 or 8",
+        "3rd",
+    ] {
+        assert!(!only_time(words), "{words}");
+    }
+}
+
 #[test]
 fn days_alone_are_known() {
     assert_eq!(
