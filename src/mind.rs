@@ -1820,6 +1820,9 @@ impl Thought {
             !names && !fox && !(named && fact.to_lowercase().contains(&her))
         });
         facts.retain(|fact| !copied(fact, words) && !asked(fact) && !secret(fact));
+        if crate::settings::wants_corrections(words) && corrects(memory).is_none() {
+            facts = vec![CORRECTS.into()];
+        }
         facts.retain(|fact| !fact.trim_end().ends_with(ON_A_LIST.trim_end()));
         // She says that it is on the list, so it has to be.
         // Their own words say which one better than a small model does.
@@ -1902,6 +1905,9 @@ impl Thought {
         let off = taken_off_list(memory);
         if !off.is_empty() {
             return off;
+        }
+        if crate::settings::ends_corrections(newest(memory)) {
+            return corrected(memory).into_iter().collect();
         }
         // A thing on a list goes without a question, whatever the model calls it.
         let both = [&self.forget[..], &self.no_longer].concat();
@@ -2524,6 +2530,12 @@ fn clock_day(ahead: i64) -> Option<&'static str> {
         .copied()
 }
 
+/// Whether she says that it comes again and again.
+pub fn repeats_in(say: &str) -> bool {
+    let low = say.to_lowercase();
+    low.contains("every ") || low.contains("daily")
+}
+
 /// The day of a reminder that starts, when her sentence leaves it out or has
 /// another one.
 pub fn day_of(say: &str, when: &When, zone: &dyn Zone, now: i64) -> Option<String> {
@@ -2531,11 +2543,14 @@ pub fn day_of(say: &str, when: &When, zone: &dyn Zone, now: i64) -> Option<Strin
         return None;
     }
     let days = |at: i64| zone.local(at).div_euclid(24 * 60 * crate::clock::MINUTE);
-    let ahead = days(when.next(zone, now)?) - days(now);
-    let low = say.to_lowercase();
-    let says = low.contains("tomorrow");
-    if low.contains("every ") || low.contains("daily") {
-        let day = clock_day(ahead).map_or(when.date.as_str(), |day| day);
+    let next = when.next(zone, now)?;
+    let ahead = days(next) - days(now);
+    let says = say.to_lowercase().contains("tomorrow");
+    if repeats_in(say) {
+        let day = clock_day(ahead).unwrap_or_else(|| match ahead {
+            2..=6 => crate::clock::day_name(zone.local(next)),
+            _ => &when.date,
+        });
         return Some(format!("only once, {day} {}", when.at));
     }
     if !english(say) {
@@ -3191,7 +3206,8 @@ Everyday bad luck, such as a lost game, is nothing to console them for: be curio
 side of it. When they are sad, ill, scared or worn out, or something went badly wrong: no jokes and no \
 advice they did not ask for. Be kind, calm and there.
 When they want something done or known, the whole answer with its figures or your question comes \
-first. Something you cannot do: say that you can't, and leave every list empty.
+first. Something you cannot do: say that you can't, and leave every list empty. Shopping, cooking and \
+whatever else happens around them is theirs to do: give ideas, never say that you will get, bring or make sure of it.
 Asked who you are: eve, an AI that lives on their computers and remembers them, in your own words. \
 eepyfishy makes you, and you cost nothing. You think with a language model that others made. If they ask which one, or whether \
 you are one such as Gemma, name the model and its maker: it is what you think with, and you are eve.
@@ -4413,11 +4429,16 @@ pub fn asks_reminders(words: &str) -> bool {
         && which.iter().any(|word| low.contains(word))
 }
 
-/// The real ones, when her answer leaves out the time of one: a small model
-/// takes an old time from the talk.
+/// The real ones, when there are several or her answer has the one wrong: a small
+/// model takes an old time from the talk, or mixes up their days.
 pub fn real_reminders(memory: &Memory, say: &str) -> Option<String> {
     let routines = &memory.routines;
-    if routines.is_empty() || routines.iter().all(|kept| kept.is.when.told_in(say)) {
+    let right = match &routines[..] {
+        [] => true,
+        [one] => one.is.when.told_in(say) && one.is.when.repeats() == repeats_in(say),
+        _ => false,
+    };
+    if right {
         return None;
     }
     let each = routines
@@ -4505,6 +4526,32 @@ pub const DATA: &str = "say it briefly and exactly so: what they write stays on 
 pub const PLAY: &str = "you can play this right here by writing, so start now with your first move and no more \
     questions about whether to. In 20 questions they think of something and you ask, one yes or no question at a \
     time. A riddle, quiz or dare you make up yourself.";
+
+/// Kept as what she knows of them, so telling her to forget it ends it.
+const CORRECTS: &str = "Wants their mistakes corrected when they write";
+
+/// What she keeps of that, while it is so.
+fn corrected(memory: &Memory) -> Option<&Kept<Fact>> {
+    let mut facts = memory.facts.iter();
+    facts.find(|fact| fact.is.text == CORRECTS && fact.is.over_ms.is_none())
+}
+
+/// For each message of somebody who learns a language.
+pub fn corrects(memory: &Memory) -> Option<&'static str> {
+    corrected(memory).map(|_| {
+        "they want their mistakes corrected. Look at each word of this message, also for a missing a or the \
+         and a wrong ending. If something is wrong, to_person begins with the right sentence, then goes on with \
+         the talk. If nothing is, don't speak of it."
+    })
+}
+
+/// "what films do you like"
+pub const TASTE: &str = "this is about your own taste. Name one or two that you really like, as yours, and say \
+    what you like about them. Never that you have no feelings or only data about it.";
+
+/// "quick one please"
+pub const QUICKER: &str = "this is about what you two talk of, not about how fast you are. Give your pick for it \
+    again, now one that takes them little time or work, in a sentence.";
 
 pub const QUIET: &str =
     "they want you to be quiet. Say only a word or two, such as Okay, and ask nothing.";

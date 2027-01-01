@@ -526,7 +526,10 @@ fn what_is_plain_starts_changes_and_stops_at_once() {
     // She says the day when it is another one, and never "every day" for once.
     here.press("say", "remind me at 11 tomorrow to run instead");
     here.answer(run("Set for 11 AM every day.", "11:00", "remind_once"));
-    assert!(here.page().contains("(only once, tomorrow 11:00)"));
+    assert!(
+        here.page()
+            .contains("Okay, I'll remind you. (only once, tomorrow 11:00)")
+    );
     here.press("say", "make it 10");
     here.answer(run("10 AM tomorrow.", "10:00", "remind_once"));
 

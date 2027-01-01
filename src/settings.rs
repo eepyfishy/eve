@@ -559,6 +559,121 @@ pub fn wants_quiet(text: &str) -> bool {
         ])
 }
 
+/// They want every mistake in what they write put right from now on.
+pub fn wants_corrections(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    any(&[
+        "correct me",
+        "correct my english",
+        "correct my mistakes",
+        "correct my grammar",
+        "fix my english",
+        "fix my grammar",
+    ]) && any(&["when", "whenever", "if", "always", "every", "mistakes"])
+        && !any(&[
+            "don't",
+            "dont",
+            "stop",
+            "if i'm wrong",
+            "if im wrong",
+            "if i am wrong",
+        ])
+}
+
+#[test]
+fn knows_who_wants_corrections() {
+    for text in [
+        "can you correct me when i write wrong?",
+        "please always correct my english",
+        "correct me if i make mistakes",
+    ] {
+        assert!(wants_corrections(text), "{text}");
+    }
+    for text in [
+        "correct me if im wrong but its tuesday",
+        "stop correcting me",
+        "dont correct me when i write wrong",
+        "correct my english: i goed home",
+    ] {
+        assert!(!wants_corrections(text), "{text}");
+    }
+}
+
+/// They no longer want that.
+pub fn ends_corrections(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.len() <= 10
+        && any(&["correcting", "correct me", "corrections"])
+        && any(&["stop", "don't", "dont", "no more", "no longer"])
+}
+
+/// "what films do you like": about her taste.
+pub fn asks_her_taste(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.len() <= 10
+        && (any(&["your favorite", "your favourite", "your fav"])
+            || any(&["what", "which"]) && any(&["do you like", "do you love", "u like"]))
+        && !any(&["about me", "about my"])
+}
+
+#[test]
+fn knows_her_taste_and_the_end_of_corrections() {
+    for text in ["what films do you like?", "whats your favorite color"] {
+        assert!(asks_her_taste(text), "{text}");
+    }
+    for text in [
+        "what should i like",
+        "do you like me",
+        "what do you like about me",
+    ] {
+        assert!(!asks_her_taste(text), "{text}");
+    }
+    assert!(ends_corrections("stop correcting me please"));
+    assert!(ends_corrections("you dont have to correct me anymore"));
+    assert!(!ends_corrections("correct me when i write wrong"));
+    assert!(!ends_corrections("stop the reminder"));
+}
+
+/// "quick one please": the same once more, only less of it.
+pub fn wants_quicker(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    words.len() <= 7
+        && any(&[
+            "quick one",
+            "a quick",
+            "something quick",
+            "something quicker",
+            "something faster",
+            "something easier",
+            "quicker",
+            "make it quick",
+            "keep it short",
+        ])
+        && !any(&["question", "remind", "sum", "than"])
+}
+
+#[test]
+fn knows_what_quicker_means() {
+    for text in [
+        "quick one please, im tired",
+        "something quicker?",
+        "keep it short pls",
+    ] {
+        assert!(wants_quicker(text), "{text}");
+    }
+    for text in [
+        "a quick question",
+        "is a fox quicker than a cat",
+        "quick, remind me at 5",
+    ] {
+        assert!(!wants_quicker(text), "{text}");
+    }
+}
+
 /// They want to play something that needs no more than words.
 pub fn wants_to_play(text: &str) -> bool {
     let words = split(text);

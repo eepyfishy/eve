@@ -141,6 +141,11 @@ pub fn weekday(local_ms: i64) -> usize {
     (local_ms.div_euclid(DAY) + 3).rem_euclid(7) as usize
 }
 
+/// "Sunday", for a day of this zone.
+pub fn day_name(local_ms: i64) -> &'static str {
+    NAMES[weekday(local_ms)]
+}
+
 pub fn minutes(at: &str) -> Option<i64> {
     let (hour, minute) = at.split_once(':')?;
     let (hour, minute): (i64, i64) = (hour.parse().ok()?, minute.parse().ok()?);

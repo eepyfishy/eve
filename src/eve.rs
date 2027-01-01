@@ -895,10 +895,7 @@ impl Eve {
             };
             if !(plain && self.wrote_here(memory)) {
                 let ask = self.wish_change(eef, memory, change, &task.on)?;
-                return Err(format!(
-                    "That needs {} for eef here. {ask}",
-                    called(feature)
-                ));
+                return Err(format!("I can't on this node yet. {ask}"));
             }
             say.push(self.change(eef, &change, true)?);
             self.wait_for(eef, task.what, feature);
@@ -1170,6 +1167,12 @@ impl Eve {
             _ if settings::wants_quiet(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::QUIET)
             }
+            _ if settings::wants_quicker(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::QUICKER)
+            }
+            _ if settings::asks_her_taste(mind::newest(memory)) => {
+                mind::hint(&mut question, mind::TASTE)
+            }
             _ if settings::wants_to_play(mind::newest(memory)) => {
                 mind::hint(&mut question, mind::PLAY)
             }
@@ -1199,6 +1202,9 @@ impl Eve {
         }
         if let Some(is) = units::converted(mind::newest(memory)) {
             mind::hint(&mut question, &format!("{is}. Say it in their words."));
+        }
+        if let Some(is) = mind::corrects(memory) {
+            mind::hint(&mut question, is);
         }
         if let Some(is) = mind::mind_allergy(memory).filter(|_| again != Again::Knows) {
             mind::hint(&mut question, &is);
@@ -1547,6 +1553,9 @@ impl Eve {
                         let say = &thought.to_person;
                         let day = mind::day_of(say, &routine.when, &*self.zone, now);
                         times.extend(day.or_else(|| routine.when.shown(say, &*self.zone, now)));
+                        if !routine.when.repeats() && mind::repeats_in(say) {
+                            thought.to_person = "Okay, I'll remind you.".into();
+                        }
                         if !memory.has(routine) {
                             for old in &moved {
                                 self.stop(eef, &memory, &old.key, &old.note)?;
@@ -1937,6 +1946,10 @@ impl Eve {
                     say = later;
                 } else if over && times.is_empty() {
                     say = "That time is over already. When should I say it instead?".into();
+                } else if settings::wants_corrections(words) {
+                    say = "Okay, I'll put your mistakes right as we go.".into();
+                } else if settings::ends_corrections(words) {
+                    say = "Okay, no more corrections.".into();
                 } else if !asked && thought.stops_nothing(&memory) && !memory.wishes.is_empty() {
                     // What only waited for their yes.
                     for wish in &memory.wishes {
