@@ -2119,6 +2119,14 @@ fn a_list_stays_right() {
     assert!(!asked.contains("bread, butter\\n"));
     let asked = keeps("i got the milk", json!(["Got the milk"]));
     assert!(!asked.contains("Got the milk"));
+    // "Those." left all of it out.
+    let page = here.page();
+    let list = page.split("On your shopping list: ").last().unwrap();
+    let list = list.split('.').next().unwrap();
+    for thing in ["eggs", "bread", "butter"] {
+        assert!(list.contains(thing), "{list}");
+    }
+    assert!(!list.contains("milk"));
 }
 
 #[test]

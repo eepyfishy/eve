@@ -1925,6 +1925,11 @@ impl Eve {
                 {
                     say = real;
                 }
+                if settings::asks_the_list(words)
+                    && let Some(real) = mind::real_list(&memory, &say)
+                {
+                    say = real;
+                }
                 if lost {
                     say = "I have not changed it, because I did not get how. Say it once more with the \
                            day and the time?"

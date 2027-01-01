@@ -3613,9 +3613,33 @@ fn taken_off_list(memory: &Memory) -> Vec<&Kept<Fact>> {
     off
 }
 
+/// The real list, when her answer leaves something of it out. Without its name
+/// it is the one for shopping, or the only one.
+pub fn real_list(memory: &Memory, say: &str) -> Option<String> {
+    let words = newest(memory).to_lowercase();
+    let mut lists = lists(memory);
+    let one = lists.keys().next().filter(|_| lists.len() == 1).cloned();
+    let name = lists
+        .keys()
+        .find(|name| words.contains(name.as_str()))
+        .cloned()
+        .or(one)
+        .or_else(|| lists.keys().find(|name| name.contains("shopping")).cloned())?;
+    let things = lists.remove(&name)?;
+    let low = say.to_lowercase();
+    if things
+        .iter()
+        .all(|thing| low.contains(&thing.to_lowercase()))
+    {
+        return None;
+    }
+    Some(format!("On your {name} list: {}.", things.join(", ")))
+}
+
 fn lists(memory: &Memory) -> std::collections::BTreeMap<String, Vec<&str>> {
     let mut lists = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for (name, thing) in memory.facts.iter().filter_map(|f| on_a_list(&f.is.text)) {
+    let now = memory.facts.iter().filter(|fact| fact.is.over_ms.is_none());
+    for (name, thing) in now.filter_map(|f| on_a_list(&f.is.text)) {
         lists.entry(name).or_default().push(thing);
     }
     lists

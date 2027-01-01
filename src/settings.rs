@@ -814,6 +814,40 @@ pub fn speaks_of_list(text: &str) -> bool {
             && any(&["my", "add", "put", "take", "remove", "on", "off"])
 }
 
+/// "whats on my shopping list", "what do i still need to buy": all of it.
+pub fn asks_the_list(text: &str) -> bool {
+    let words = split(text);
+    let any = |list: &[&str]| list.iter().any(|word| has(&words, word));
+    let wants = any(&["what", "whats", "what's", "show", "read", "tell"]);
+    let list = speaks_of_list(text) && any(&["on", "left", "show", "read", "still"]);
+    let buy = any(&[
+        "still need to buy",
+        "still have to buy",
+        "still need to get",
+        "left to buy",
+    ]);
+    words.len() <= 10 && wants && (list || buy) && !any(&["add", "put", "remove", "delete"])
+}
+
+#[test]
+fn knows_who_wants_the_whole_list() {
+    for text in [
+        "whats on my shopping list",
+        "what's still on the list?",
+        "what do i still need to buy",
+        "show me my shopping list",
+    ] {
+        assert!(asks_the_list(text), "{text}");
+    }
+    for text in [
+        "add what i said to my shopping list",
+        "milk is on my list",
+        "what should i buy my sister",
+    ] {
+        assert!(!asks_the_list(text), "{text}");
+    }
+}
+
 /// Whether they wonder what she hears or sees by herself.
 pub fn speaks_of_listening(text: &str) -> bool {
     let words = split(text);
