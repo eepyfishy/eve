@@ -1203,6 +1203,9 @@ impl Eve {
         if let Some(is) = units::converted(mind::newest(memory)) {
             mind::hint(&mut question, &format!("{is}. Say it in their words."));
         }
+        if let Some(is) = mind::for_another(memory) {
+            mind::hint(&mut question, &is);
+        }
         if let Some(is) = mind::corrects(memory) {
             mind::hint(&mut question, is);
         }

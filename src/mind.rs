@@ -602,6 +602,40 @@ app yet. Asked whether it is free: yes. To add a computer, also a friend's: inst
 invite privately, and paste it on the Network page of the other computer. Its owner decides there what may be done with it. \
 You can't do this for them, but you can tell them how.\n";
 
+/// "Hello, this is Margaret speaking", "my name is Margaret": the newest one.
+fn says_who(memory: &Memory) -> Option<String> {
+    let theirs = memory.thread.iter().rev();
+    let mut theirs = theirs.filter(|said| said.is.by == By::Person);
+    theirs.find_map(|said| {
+        let text = said.is.text.replace('\u{2019}', "'");
+        let low = text.to_lowercase();
+        if low.len() != text.len() || low.contains('?') {
+            return None;
+        }
+        let (at, long, speaks) = [
+            ("my name is ", false),
+            ("my name's ", false),
+            ("this is ", true),
+        ]
+        .iter()
+        .find_map(|(open, speaks)| Some((low.find(open)?, open.len(), *speaks)))?;
+        let rest = text.get(at + long..)?;
+        let end = rest.find([',', '.', '!', '\n']).unwrap_or(rest.len());
+        let mut words = rest[..end].split_whitespace();
+        let name = words.next()?;
+        let next = words.next().unwrap_or_default().to_lowercase();
+        // "this is great", "my name is hard to say", "my name is not Ben".
+        let big = name.chars().next().is_some_and(char::is_uppercase);
+        let good = if speaks {
+            big && next == "speaking"
+        } else {
+            next.is_empty() || big && ["and", "but", "by"].contains(&next.as_str())
+        };
+        (good && name.chars().count() > 1 && name.chars().all(|c| c.is_alphabetic() || c == '-'))
+            .then(|| name.to_owned())
+    })
+}
+
 /// Their name, when all she has is the one they came with. Small models say that
 /// they don't know it.
 pub fn their_name(memory: &Memory) -> Option<String> {
@@ -609,6 +643,7 @@ pub fn their_name(memory: &Memory) -> Option<String> {
         .to_lowercase()
         .replace(['\'', '\u{2019}'], "");
     let words = words.trim_end_matches(['?', '!', '.', ' ']);
+    let words = words.strip_prefix("and ").unwrap_or(words);
     let asks = [
         "whats my name",
         "what is my name",
@@ -619,6 +654,12 @@ pub fn their_name(memory: &Memory) -> Option<String> {
         .facts
         .iter()
         .any(|fact| fact.is.text.to_lowercase().contains("name"));
+    // How they said hello goes before the name their node gave.
+    if asks.contains(&words)
+        && let Some(name) = says_who(memory)
+    {
+        return Some(format!("You're {name}."));
+    }
     (asks.contains(&words) && !told && !memory.name.is_empty())
         .then(|| format!("You're {}.", memory.name))
 }
@@ -1016,7 +1057,63 @@ pub fn knows_it(memory: &Memory, say: &str) -> bool {
     let lines = lines.map(|fact| fact.is.text.as_str());
     let said = memory.thread.iter().filter(|said| said.is.by == By::Person);
     let said = said.map(|said| said.is.text.as_str());
-    gives_up(say, words) && !is_theirs(words, lines.chain(said.filter(|text| *text != words)))
+    gives_up(say, words)
+        && !about_them(words)
+        && !is_theirs(words, lines.chain(said.filter(|text| *text != words)))
+}
+
+/// "how old am i", "whats my name": only they could have told her.
+fn about_them(words: &str) -> bool {
+    let words = crate::settings::split(words);
+    let any = |list: &[&str]| list.iter().any(|word| crate::settings::has(&words, word));
+    words.len() <= 12
+        && any(&["my", "am i", "do i", "did i", "have i"])
+        && !any(&["how do i", "how can i", "why", "should", "what do i do"])
+}
+
+/// What they wrote with a word of their question in it whose letters changed
+/// places: "my cta Turbo is so lazy", asked for their cat.
+fn swapped(memory: &Memory) -> Option<(String, String, String)> {
+    let split = |text: &str| {
+        let text = text.to_lowercase();
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words = words.filter(|word| word.chars().count() > 2 && !COMMON.contains(word));
+        words.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let sorted = |word: &str| {
+        let mut letters = word.chars().collect::<Vec<_>>();
+        letters.sort_unstable();
+        letters
+    };
+    let asked = split(newest(memory));
+    let theirs = memory.thread.iter().rev();
+    let mut theirs = theirs.filter(|said| said.is.by == By::Person).skip(1);
+    theirs.find_map(|said| {
+        let text = said.is.text.trim();
+        if text.contains('?') || text.chars().count() >= 300 {
+            return None;
+        }
+        split(text).into_iter().find_map(|word| {
+            let meant = asked.iter().find(|meant| {
+                **meant != word
+                    && meant.chars().next() == word.chars().next()
+                    && sorted(meant) == sorted(&word)
+            })?;
+            Some((text.to_owned(), word, meant.clone()))
+        })
+    })
+}
+
+/// What they wrote last that is no question, oldest first.
+fn lately(memory: &Memory) -> String {
+    let theirs = memory.thread.iter().rev();
+    let theirs = theirs.filter(|said| said.is.by == By::Person).skip(1);
+    let told = theirs.map(|said| said.is.text.trim());
+    let told =
+        told.filter(|text| !asked(text) && !text.contains('?') && text.chars().count() < 300);
+    let mut told = told.take(12).collect::<Vec<_>>();
+    told.reverse();
+    told.join(" / ")
 }
 
 /// What she kept that has to do with their question, when she says that she
@@ -1026,7 +1123,11 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         .to_lowercase()
         .replace('\u{2019}', "'")
         .replace("do not", "don't")
-        .replace("have not", "haven't");
+        .replace("have not", "haven't")
+        .replace("don't think i have", "don't have")
+        .replace("don't think i know", "don't know")
+        .replace("don't think you've told", "haven't told")
+        .replace("don't think you told", "haven't told");
     // However she says it: without a fact that fits nothing comes of it.
     let none = [
         "i don't have",
@@ -1074,6 +1175,26 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         .chain(wrote.filter(fits).take(2))
         .collect::<Vec<_>>()
         .join(". ");
+    if kept.is_empty()
+        && about_them(newest(memory))
+        && let Some((wrote, word, meant)) = swapped(memory)
+    {
+        return Some(format!(
+            "they wrote you this: \"{wrote}\". \"{word}\" there is a typing mistake for \"{meant}\". Answer \
+             their question with what it says."
+        ));
+    }
+    if kept.is_empty() && about_them(newest(memory)) {
+        // Misspelled, or told in other words: "this is Margaret speaking".
+        let told = lately(memory);
+        return (!told.is_empty()).then(|| {
+            format!(
+                "they wrote this to you in this talk: {told}. Look for the answer in there, also when it is \
+                 misspelled or said in other words, and answer with it. Only if it is not in there, say that \
+                 you don't know."
+            )
+        });
+    }
     // "I only know that you said it was at the station" has it already.
     let tells = split(&say);
     let has = split(&kept)
@@ -1152,7 +1273,10 @@ pub fn only_announces(say: &str) -> bool {
     let inside = say.trim_end_matches(['.', ':', '!']);
     // "I like the one about the bicycle", and no joke follows.
     let teases = say.contains("the one about") && say.chars().count() < 110 && !say.contains('?');
+    // Her answer to a sum once.
+    let empty = ["what's on your mind?", "what's on your mind today?"].contains(&say.as_str());
     teases
+        || empty
         || opens
             && whole
             && say.chars().count() < 90
@@ -4572,6 +4696,42 @@ pub fn corrects(memory: &Memory) -> Option<&'static str> {
 /// "what films do you like"
 pub const TASTE: &str = "this is about your own taste. Name one or two that you really like, as yours, and say \
     what you like about them. Never that you have no feelings or only data about it.";
+
+/// "now for Zoe instead", after she wrote a message for somebody.
+pub fn for_another(memory: &Memory) -> Option<String> {
+    let words = newest(memory).trim().trim_end_matches(['.', '!', '?']);
+    let low = words.to_lowercase();
+    let start = [
+        "now for ",
+        "same for ",
+        "and for ",
+        "now to ",
+        "the same for ",
+    ];
+    let from = start.iter().find(|start| low.starts_with(**start))?.len();
+    let name = words.get(from..)?.split_whitespace().next()?;
+    let wrote = memory
+        .thread
+        .iter()
+        .rev()
+        .filter(|said| said.is.by == By::Person);
+    let wrote = wrote
+        .skip(1)
+        .take(4)
+        .map(|said| said.is.text.to_lowercase());
+    let letter = ["write", "message", "text", "letter", "mail", "invite"];
+    let was = wrote
+        .into_iter()
+        .any(|text| letter.iter().any(|word| text.contains(word)));
+    let someone = name.chars().count() > 1
+        && !["me", "us", "you", "the", "a", "my"].contains(&name.to_lowercase().as_str());
+    (was && someone).then(|| {
+        format!(
+            "they want your last message once more, now written to {name}. to_person is that whole message, \
+             beginning with the name {name}, and without the name it was for before."
+        )
+    })
+}
 
 /// "quick one please"
 pub const QUICKER: &str = "this is about what you two talk of, not about how fast you are. Give your pick for it \

@@ -2073,7 +2073,11 @@ fn what_she_kept_is_looked_at_before_she_denies_it() {
     here.press("say", "what is my blood type");
     let before = here.node.asked.len();
     here.answer(reply("You haven't told me your blood type."));
-    assert_eq!(here.node.asked.len(), before);
+    // She looks through what they wrote, once.
+    assert_eq!(here.node.asked.len(), before + 1);
+    here.answer(reply("You haven't told me your blood type."));
+    assert_eq!(here.node.asked.len(), before + 1);
+    assert!(here.page().contains("You haven't told me your blood type."));
 }
 
 #[test]
@@ -2421,4 +2425,62 @@ fn a_new_model_is_tried_once_when_nobody_needs_it() {
     assert!(here.eve.waits().is_some());
     here.press("say", "good");
     assert!(tasks(&here));
+}
+
+#[test]
+fn she_looks_again_in_what_they_wrote() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let hinted = |here: &Place| {
+        let (_, asked) = here.node.asked.last().unwrap();
+        let last = asked["messages"].as_array().unwrap().last().unwrap();
+        last.to_string()
+    };
+    here.press("say", "my cta Turbo is so lazzy");
+    here.answer(reply("Sweet."));
+    // Nothing fits by its letters, so she gets what they wrote.
+    here.press("say", "whats teh name of my cat");
+    here.answer(reply(
+        "I don't think I have that information saved for you.",
+    ));
+    assert!(
+        hinted(&here).contains("my cta Turbo is so lazzy"),
+        "{}",
+        hinted(&here)
+    );
+    assert!(hinted(&here).contains("typing mistake for"));
+    here.answer(reply("Turbo."));
+    // What is in books is not looked for there.
+    here.press("say", "how do i boil eggs");
+    here.answer(reply("I don't have that information."));
+    assert!(!hinted(&here).contains("they wrote this to you"));
+    here.answer(reply("Ten minutes."));
+    here.press("say", "write a short message to Ana: dinner on friday");
+    here.answer(reply("Ana, dinner on Friday?"));
+    here.press("say", "now for Zoe instead");
+    assert!(hinted(&here).contains("now written to Zoe"));
+    here.answer(reply("Zoe, dinner on Friday?"));
+    here.press("say", "same for me");
+    assert!(!hinted(&here).contains("now written to me"));
+}
+
+#[test]
+fn how_they_say_hello_goes_before_the_name_of_the_node() {
+    for (said, name) in [
+        ("Hello dear, this is Margaret speaking.", "Margaret"),
+        ("my name is rosa", "rosa"),
+        ("this is great", "Mika"),
+        ("my name is hard to say", "Mika"),
+    ] {
+        let shared = Rc::default();
+        let mut here = Place::new("desk", ALL, &shared);
+        here.press("call-me", "Mika");
+        here.press("say", said);
+        here.answer(reply("Hello."));
+        here.press("say", "And what is my name?");
+        here.answer(reply("You told me your name is not that."));
+        let page = here.page();
+        assert!(page.contains(&format!("You're {name}.")), "{said}: {page}");
+    }
 }

@@ -114,13 +114,13 @@ pub fn called(feature: &str) -> &str {
     known.map_or(feature, |one| one.name)
 }
 
-fn split(text: &str) -> Vec<String> {
+pub fn split(text: &str) -> Vec<String> {
     let text = text.to_lowercase().replace(['\'', '\u{2019}'], "");
     let words = text.split(|c: char| !c.is_alphanumeric());
     words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
-fn has(words: &[String], one: &str) -> bool {
+pub fn has(words: &[String], one: &str) -> bool {
     let one = split(one);
     words.windows(one.len()).any(|some| some == one)
 }
