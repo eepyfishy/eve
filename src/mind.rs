@@ -1124,6 +1124,10 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         .replace('\u{2019}', "'")
         .replace("do not", "don't")
         .replace("have not", "haven't")
+        .replace("did not", "didn't")
+        .replace("actually ", "")
+        .replace("really ", "")
+        .replace("currently ", "")
         .replace("don't think i have", "don't have")
         .replace("don't think i know", "don't know")
         .replace("don't think you've told", "haven't told")
@@ -1180,8 +1184,17 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         && let Some((wrote, word, meant)) = swapped(memory)
     {
         return Some(format!(
-            "they wrote you this: \"{wrote}\". \"{word}\" there is a typing mistake for \"{meant}\". Answer \
-             their question with what it says."
+            "they told you this, with a typing mistake put right: \"{}\". The name or thing they ask for is in it, so \
+             answer with it.",
+            wrote
+                .split(' ')
+                .map(|one| if one.to_lowercase() == word {
+                    meant.as_str()
+                } else {
+                    one
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
         ));
     }
     if kept.is_empty() && about_them(newest(memory)) {
@@ -1262,14 +1275,29 @@ fn what_is_theirs_is_not_looked_up() {
 /// "Here is a draft for your email." and nothing after it.
 pub fn only_announces(say: &str) -> bool {
     let say = say.trim().to_lowercase().replace('\u{2019}', "'");
-    let opens = ["here is ", "here's ", "sure, here", "okay, here"]
-        .iter()
-        .any(|open| say.starts_with(open));
+    // "I've updated the message for you.", without the message.
+    let opens = [
+        "here is ",
+        "here's ",
+        "sure, here",
+        "okay, here",
+        "i've updated",
+        "i've changed",
+        "i've rewritten",
+        "i've written",
+        "i've added",
+        "i've made",
+        "i updated",
+        "i rewrote",
+        "i've shortened",
+    ]
+    .iter()
+    .any(|open| say.starts_with(open));
     let whole = [
         "draft", "email", "letter", "poem", "story", "recipe", "list", "message",
     ]
     .iter()
-    .any(|it| say.contains(it));
+    .any(|it| say.contains(it) && (*it != "list" || !say.starts_with('i')));
     let inside = say.trim_end_matches(['.', ':', '!']);
     // "I like the one about the bicycle", and no joke follows.
     let teases = say.contains("the one about") && say.chars().count() < 110 && !say.contains('?');
@@ -1290,6 +1318,10 @@ fn an_announcement_is_no_draft() {
         "Here is a draft for your email to your boss."
     ));
     assert!(only_announces("Here's a short poem:"));
+    assert!(only_announces("I've updated the message for you."));
+    assert!(!only_announces(
+        "I've added milk to your shopping list: milk, eggs."
+    ));
     assert!(only_announces(
         "I like the one about the bicycle. It's a bit silly, but good."
     ));
@@ -3166,8 +3198,15 @@ fn pieces(text: &str) -> std::collections::BTreeSet<[char; 3]> {
 /// The facts that go along with a question: the newest ones, and of the older
 /// ones those that share the most with what is being talked about.
 pub fn chosen(memory: &Memory) -> Vec<&Kept<Fact>> {
+    const STEP: usize = 15;
     let facts = &memory.facts;
-    let (older, newer) = facts.split_at(facts.len().saturating_sub(FACTS / 2));
+    if facts.len() <= FACTS {
+        return facts.iter().collect();
+    }
+    // The newest ones, from a place that moves only now and then: a model reads
+    // everything again when the beginning is another one.
+    let from = (facts.len() - (FACTS - STEP)) / STEP * STEP;
+    let (older, steady) = facts.split_at(from);
     let about = memory.thread.iter().rev().take(4);
     let about = about.fold(String::new(), |all, said| all + " " + &said.is.text);
     let about = pieces(&about);
@@ -3186,15 +3225,13 @@ pub fn chosen(memory: &Memory) -> Vec<&Kept<Fact>> {
             let shared = own.iter().filter_map(|piece| common.get(piece));
             (shared.map(|facts| 1000 / facts).sum::<usize>(), at, fact)
         })
+        .filter(|(shared, ..)| *shared > 0)
         .collect::<Vec<_>>();
     older.sort_by_key(|(shared, at, _)| std::cmp::Reverse((*shared, *at)));
-    older.truncate(FACTS - FACTS / 2);
+    older.truncate(8);
     older.sort_by_key(|(_, at, _)| *at);
-    older
-        .into_iter()
-        .map(|(_, _, fact)| fact)
-        .chain(newer)
-        .collect()
+    let older = older.into_iter().map(|(_, _, fact)| fact);
+    steady.iter().chain(older).collect()
 }
 
 /// The facts behind names such as "F2", as they were listed in the question:
@@ -3397,14 +3434,26 @@ pub fn letters(text: &str) -> Option<&'static str> {
 /// The last words, because small models follow those best. Their message is
 /// not repeated here: a small model then says it back to them.
 fn tongue(memory: &Memory) -> String {
-    let letters = letters(newest(memory))
-        .map(|name| format!(" It is written in {name} letters, so to_person is too."))
-        .or_else(|| english(newest(memory)).then(|| " It is in English.".into()))
-        .unwrap_or_default();
-    format!(
-        "Write to_person in the same language as their newest message, and only in that one.{letters} \
-         The language of everything else here, and of older messages, does not matter."
-    )
+    format!("{TONGUE}{}", letters_of(memory))
+}
+
+const TONGUE: &str = "Write to_person in the same language as their newest message, and only in that one. \
+    The language of everything else here, and of older messages, does not matter.";
+
+/// Beside the newest message: which language that is, where it can be told.
+fn letters_of(memory: &Memory) -> String {
+    letters(newest(memory))
+        .map(|name| {
+            format!(" Their newest message is written in {name} letters, so to_person is too.")
+        })
+        .or_else(|| {
+            // Only after another language: small models stay in the one before.
+            let before = memory.thread.iter().rev().skip(1).take(6);
+            let other = before.map(|said| said.is.text.as_str()).any(foreign);
+            (other && english(newest(memory)))
+                .then(|| " Their newest message is in English, so to_person is too.".into())
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -3847,14 +3896,6 @@ fn notes(memory: &Memory) -> String {
              asked whether you do; asks has talk and nothing is to be done.\n",
         );
     }
-    if crate::settings::reckons(words) {
-        notes.push_str(
-            "- sum: when your answer takes a sum, write it here first with every figure and unit from the \
-             talk, step by step, such as \"3 * 25 cents = 75 cents; 2.00 - 0.75 = 1.25\", and then say its \
-             result in figures. What they have now or have left begins with what they had or got first, less \
-             what they spent. Otherwise leave it empty.\n",
-        );
-    }
     if let Some(count) = crate::settings::letters_in(words) {
         notes.push_str(&format!("{count}. Say so.\n"));
     }
@@ -3963,7 +4004,7 @@ You: {\"asks\":[\"remember\"],\"forget\":[],\"myself\":[],\"no_longer\":[],\"rem
 \"to_person\":\"Noted, no early plans from me.\"}";
 
 /// How their computers are, for when they ask about it.
-fn computers(nodes: &[(String, String, String)], at: Option<&str>) -> String {
+fn computers(nodes: &[(String, String, String)], at: Option<&str>, figures: bool) -> String {
     if nodes.is_empty() {
         return String::new();
     }
@@ -3976,13 +4017,101 @@ fn computers(nodes: &[(String, String, String)], at: Option<&str>) -> String {
         } else {
             ""
         };
-        format!("- {name}{here}: {how}\n")
+        if figures {
+            format!("- {name}{here}: {how}\n")
+        } else {
+            format!("- {name}{here}\n")
+        }
     });
+    let lines = lines.collect::<String>();
+    if !figures {
+        return format!(
+            "Their computers (when they speak of them, you see here how each is doing):\n{lines}\n"
+        );
+    }
     format!(
         "Their computers right now, which you can see (when they ask how one is doing, answer \
-         that first, then the figures that matter; memory is RAM, not drive space, and you do see how much is used; asked whether something is too hot or full, say yes or no from these figures at once, with no task and never that you can check: below 80 degrees is fine for a graphics card):\n{}\n",
-        lines.collect::<String>()
+         that first, then the figures that matter; memory is RAM, not drive space, and you do see how much is used; asked whether something is too hot or full, say yes or no from these figures at once, with no task and never that you can check: below 80 degrees is fine for a graphics card):\n{lines}\n"
     )
+}
+
+/// Whether what they write now may be about their computers. In a language she
+/// has no words for here it always may.
+fn about_computers(memory: &Memory, nodes: &[(String, String, String)]) -> bool {
+    let theirs = memory.thread.iter().rev();
+    let theirs = theirs.filter(|said| said.is.by == By::Person).take(3);
+    theirs.map(|said| said.is.text.as_str()).any(|text| {
+        let low = text.to_lowercase();
+        let mut names = nodes.iter().map(|(_, name, _)| name.to_lowercase());
+        crate::settings::speaks_of_computers(text)
+            || foreign(text)
+            || names.any(|name| low.contains(&name))
+    })
+}
+
+/// Whether the minute may matter for what they write now.
+fn about_time(memory: &Memory) -> bool {
+    let theirs = memory.thread.iter().rev();
+    let theirs = theirs.filter(|said| said.is.by == By::Person).take(2);
+    theirs
+        .map(|said| said.is.text.as_str())
+        .any(|text| foreign(text) || text.contains(':') || crate::settings::speaks_of_time(text))
+}
+
+/// The time without its last minutes: "Friday 2026-12-25 11:24" is 11:20.
+fn roughly(now: &str) -> String {
+    let mut rough = now.to_owned();
+    if let Some(at) = now.find(':').map(|at| at + 2)
+        && now
+            .get(at..=at)
+            .is_some_and(|minute| minute.as_bytes()[0].is_ascii_digit())
+    {
+        rough.replace_range(at..=at, "0");
+    }
+    rough
+}
+
+/// Whether it may be in a language she has no words for here.
+fn foreign(text: &str) -> bool {
+    // "on" and "me" are French too.
+    let others = count(text, &OTHERS) + count(text, &ASKED);
+    letters(text).is_some()
+        || others > 0 && others >= count(text, &ENGLISH)
+        || text.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+}
+
+#[cfg(test)]
+#[test]
+fn what_she_reads_first_changes_only_when_it_matters() {
+    for text in [
+        "can you help me plan a birthday party for my brother ben, he turns 30 on saturday",
+        "how many pizzas for 12 people",
+        "he hates balloons and loves board games",
+        "no emoji and add that they should bring a game",
+        "make me one example",
+        "thank you, you are good teacher",
+    ] {
+        assert!(
+            !foreign(text) && !crate::settings::speaks_of_computers(text),
+            "{text}"
+        );
+        assert!(!crate::settings::speaks_of_time(text), "{text}");
+    }
+    for text in [
+        "wie warm ist mein rechner",
+        "¿cuánto espacio queda?",
+        "ร้อนไหม",
+        "c'est trop chaud ?",
+    ] {
+        assert!(foreign(text), "{text}");
+    }
+    for text in ["is my pc hot", "how much ram is left", "why is it so slow"] {
+        assert!(crate::settings::speaks_of_computers(text), "{text}");
+    }
+    assert_eq!(
+        roughly("Friday 2026-12-25 11:24, and New Year's Day is in 7 days"),
+        "Friday 2026-12-25 11:20, and New Year's Day is in 7 days"
+    );
 }
 
 /// What she can do on which computer, and how to say so.
@@ -4194,6 +4323,34 @@ fn called(memory: &Memory) -> String {
     )
 }
 
+/// Which one a note is, as the store counts them.
+fn number(key: &str) -> Option<u64> {
+    let digits = key.rsplit(|c: char| !c.is_ascii_digit()).next();
+    digits.and_then(|number| number.parse().ok())
+}
+
+/// How many of the last `fit` messages to send. When older ones had to go, the
+/// first one stays the same for a while: a model reads everything again when
+/// the beginning is another one each time.
+fn steady(memory: &Memory, fit: usize) -> usize {
+    let thread = &memory.thread;
+    if fit == thread.len() && fit < crate::memory::THREAD as usize {
+        return fit;
+    }
+    let from = thread.len() - fit;
+    let number = |at: usize| number(&thread[at].key);
+    for block in [40, 16, 6] {
+        let new = (from + 1..from + fit.div_ceil(2)).find(|at| {
+            let both = number(at - 1).zip(number(*at));
+            both.is_some_and(|(before, this)| before / block != this / block)
+        });
+        if let Some(at) = new {
+            return thread.len() - at;
+        }
+    }
+    fit
+}
+
 /// The question to a model about the newest thing the person wrote.
 pub fn question(
     memory: &Memory,
@@ -4211,6 +4368,14 @@ pub fn question(
         .routines
         .iter()
         .map(|r| format!("{}: {}", r.is.title, r.is.when.words()));
+    // A model reads again from the first thing that is another one than last
+    // time, so what changes all the time is only here when it matters. Beside
+    // the newest message it took a small model's mind off what was said.
+    let now = &*if about_time(memory) {
+        now.to_owned()
+    } else {
+        roughly(now)
+    };
     let system = format!(
         "You are {her}, the assistant of {name}.{called} You run all the time on their own computers and \
          have one ongoing conversation with them, which you remember. \
@@ -4224,13 +4389,9 @@ pub fn question(
          here you do not know what is said there, and there you never say what is said here.\n\n\
          {HOW}\n{doing}\nWhat you know about them (About eve: is about you, not them):\n{facts}{past}\nTheir routines:\n{routines}\n{nodes}{room}{danger}{eef}{notes}It is now {now}. When they \
          mention the hour, such as \"it's 4\", that is the time of day: you know how late or early it is.{sent}\n\n{who}{manner}{reminded}\n\n{tongue}",
-        notes = notes(memory),
         her = memory.her(),
         who = who(memory.her()),
         called = called(memory),
-        reminded = reminded(memory),
-        tongue = tongue(memory),
-        sent = sent_from(memory, nodes),
         manner = manner(memory),
         limits = if can.is_empty() {
             "You cannot do anything else yet: not search the web, open programs, read files or \
@@ -4239,7 +4400,37 @@ pub fn question(
             "Besides the tasks below you cannot do anything yet, such as search the web."
         },
         doing = doing(can, here),
-        nodes = computers(nodes, last_node(memory)),
+        name = memory.name,
+        facts = if memory
+            .facts
+            .iter()
+            .all(|fact| fact.is.text.starts_with(HERS))
+        {
+            let hers = if memory.facts.is_empty() {
+                String::new()
+            } else {
+                numbered('F', facts)
+            };
+            format!(
+                "{hers}Their name is {name}. About {name} themselves you know nothing yet, only the name. The examples \
+                 you read are about other people. Asked what you know about {name}, say that it is \
+                 only the name so far.\n",
+                name = memory.name
+            )
+        } else {
+            format!(
+                "{}That is all you know about {}. The examples above are about other people.\n",
+                numbered('F', facts),
+                memory.name
+            )
+        },
+        past = past(memory, zone),
+        routines = numbered('R', routines),
+        notes = notes(memory),
+        reminded = reminded(memory),
+        tongue = tongue(memory),
+        sent = sent_from(memory, nodes),
+        nodes = computers(nodes, last_node(memory), about_computers(memory, nodes)),
         eef = if crate::settings::speaks_of_eef(newest(memory)) {
             EEF
         } else {
@@ -4259,32 +4450,6 @@ pub fn question(
         } else {
             ""
         },
-        name = memory.name,
-        facts = if memory
-            .facts
-            .iter()
-            .all(|fact| fact.is.text.starts_with(HERS))
-        {
-            let hers = if memory.facts.is_empty() {
-                String::new()
-            } else {
-                numbered('F', facts)
-            };
-            format!(
-                "{hers}Their name is {name}. About {name} themselves you know nothing yet, only the name. The examples \
-                 above are about other people. Asked what you know about {name}, say that it is \
-                 only the name so far.\n",
-                name = memory.name
-            )
-        } else {
-            format!(
-                "{}That is all you know about {}. The examples above are about other people.\n",
-                numbered('F', facts),
-                memory.name
-            )
-        },
-        past = past(memory, zone),
-        routines = numbered('R', routines),
     );
     // The newest words that fit. Some models refuse two messages in a row
     // from the same side, or a conversation the assistant begins.
@@ -4298,6 +4463,7 @@ pub fn question(
         left = left.saturating_sub(size);
         recent.push(&said.is);
     }
+    recent.truncate(steady(memory, recent.len()));
     let mut messages: Vec<(&str, String)> = vec![("system", system)];
     // Her own last answer about where they are would weigh more than the note
     // above, so a move to another node stands where it happened.
@@ -4582,12 +4748,28 @@ pub fn asks_reminders(words: &str) -> bool {
 pub fn real_reminders(memory: &Memory, say: &str) -> Option<String> {
     let routines = &memory.routines;
     let right = match &routines[..] {
-        [] => true,
-        [one] => one.is.when.told_in(say) && one.is.when.repeats() == repeats_in(say),
+        // "You still have one", when that was the last one.
+        [] => {
+            let words = crate::settings::split(say);
+            let none = [
+                "no", "none", "any", "nothing", "not", "empty", "dont", "don't",
+            ];
+            none.iter().any(|word| crate::settings::has(&words, word))
+        }
+        [one] => {
+            let words = crate::settings::split(say);
+            let more = ["two", "2", "three", "3", "another", "both"];
+            one.is.when.told_in(say)
+                && one.is.when.repeats() == repeats_in(say)
+                && !more.iter().any(|word| crate::settings::has(&words, word))
+        }
         _ => false,
     };
     if right {
         return None;
+    }
+    if routines.is_empty() {
+        return Some("You have no reminders right now.".into());
     }
     let each = routines
         .iter()
@@ -4686,6 +4868,10 @@ fn corrected(memory: &Memory) -> Option<&Kept<Fact>> {
 
 /// For each message of somebody who learns a language.
 pub fn corrects(memory: &Memory) -> Option<&'static str> {
+    // "What was my first mistake" is about the ones before.
+    if newest(memory).to_lowercase().contains("mistake") {
+        return None;
+    }
     corrected(memory).map(|_| {
         "they want their mistakes corrected. Look at each word of this message, also for a missing a or the \
          and a wrong ending. If something is wrong, to_person begins with the right sentence, then goes on with \
@@ -4696,6 +4882,12 @@ pub fn corrects(memory: &Memory) -> Option<&'static str> {
 /// "what films do you like"
 pub const TASTE: &str = "this is about your own taste. Name one or two that you really like, as yours, and say \
     what you like about them. Never that you have no feelings or only data about it.";
+
+/// For a message whose answer may take a sum: the schema has a place for it.
+pub const SUM: &str = "sum: when your answer takes a sum, write it there first with every figure and unit from the \
+    talk, step by step, such as \"3 * 25 cents = 75 cents; 2.00 - 0.75 = 1.25\", and then say its result in \
+    figures in to_person. What they have now or have left begins with what they had or got first, less what they \
+    spent. Otherwise leave sum empty.";
 
 /// "now for Zoe instead", after she wrote a message for somebody.
 pub fn for_another(memory: &Memory) -> Option<String> {

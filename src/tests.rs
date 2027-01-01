@@ -304,8 +304,8 @@ fn one_conversation_that_outlives_a_restart() {
             .contains("Friday 2026-12-25 11:20")
     );
     assert_eq!(
-        messages[1],
-        json!({"role": "user", "content": "I like tea"})
+        (&messages[1]["role"], newest_of(&question)),
+        (&json!("user"), "I like tea")
     );
 
     let mut thought = reply("Noted!");
@@ -705,8 +705,8 @@ fn she_knows_which_node_a_message_came_from() {
         {"node": "desk", "name": "Big one", "connected": true},
         {"node": "lap", "name": "Laptop", "connected": true}]}));
     let told = |desk: &Place, words: &str| {
-        let system = &desk.node.asked.last().unwrap().1["messages"][0]["content"];
-        assert!(system.as_str().unwrap().contains(words), "{system}");
+        let asked = desk.node.asked.last().unwrap().1["messages"].to_string();
+        assert!(asked.contains(words), "{asked}");
     };
     lap.press("say", "hello");
     desk.news();
@@ -882,11 +882,7 @@ fn what_a_model_gets_wrong_does_no_harm() {
     here.answer(reply("to one"));
     assert_eq!(here.node.asked.len(), asked + 1);
     assert!(!here.page().contains("to one"));
-    let messages = here.node.asked[asked].1["messages"].clone();
-    assert_eq!(
-        messages.as_array().unwrap().last().unwrap()["content"],
-        "one\ntwo"
-    );
+    assert_eq!(newest_of(&here.node.asked[asked].1), "one\ntwo");
     here.answer(reply("to both"));
     assert!(here.page().contains("to both"));
 
@@ -1356,7 +1352,7 @@ fn what_changed_becomes_the_past_and_can_come_back() {
     assert_eq!(memory.facts.len(), 2);
     assert!(here.page().contains("How it was before"));
     here.press("say", "what did I do before?");
-    let asked = here.node.asked.last().unwrap().1["messages"][0]["content"].to_string();
+    let asked = here.node.asked.last().unwrap().1["messages"].to_string();
     assert!(asked.contains("- Is a baker (until "));
     here.answer(thought(&["talk"], &[], &[], &[]));
 
@@ -1400,7 +1396,7 @@ fn an_old_fact_comes_along_when_they_talk_about_it() {
             .learn(&mut here.node, &format!("Knows number {n}"), "a")
             .unwrap();
     }
-    let listed = |here: &Place| here.node.asked.last().unwrap().1["messages"][0].to_string();
+    let listed = |here: &Place| here.node.asked.last().unwrap().1["messages"].to_string();
     here.press("say", "good morning");
     let morning = listed(&here);
     assert!(morning.contains("number 149") && !morning.contains("cello"));
@@ -1778,8 +1774,7 @@ fn she_looks_and_listens_only_here_and_only_where_it_is_open() {
     say(&mut here, "\"How are you?\"");
     let question = here.node.asked.last().unwrap().1.clone();
     assert!(question["sense"].is_null());
-    let last = question["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["content"], "How are you?");
+    assert_eq!(newest_of(&question), "How are you?");
     here.answer(json!({"to_person": "Good."}));
 
     let before = here.node.asked.len();
@@ -2444,12 +2439,7 @@ fn she_looks_again_in_what_they_wrote() {
     here.answer(reply(
         "I don't think I have that information saved for you.",
     ));
-    assert!(
-        hinted(&here).contains("my cta Turbo is so lazzy"),
-        "{}",
-        hinted(&here)
-    );
-    assert!(hinted(&here).contains("typing mistake for"));
+    assert!(hinted(&here).contains("my cat Turbo is so lazzy"));
     here.answer(reply("Turbo."));
     // What is in books is not looked for there.
     here.press("say", "how do i boil eggs");
@@ -2483,4 +2473,65 @@ fn how_they_say_hello_goes_before_the_name_of_the_node() {
         let page = here.page();
         assert!(page.contains(&format!("You're {name}.")), "{said}: {page}");
     }
+}
+
+/// The newest message, as the person wrote it.
+fn newest_of(question: &Value) -> &str {
+    let last = question["messages"].as_array().unwrap().last().unwrap();
+    let words = last["content"].as_str().unwrap();
+    words
+}
+
+#[test]
+fn a_model_reads_only_what_is_new() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    let mut before: Vec<Value> = Vec::new();
+    let mut moved = 0;
+    for n in 0..260 {
+        // Something else is going on on their nodes each time.
+        here.hear(json!({"event": "status", "turn": true, "nodes": [
+            {"node": "desk", "name": "Big one", "connected": true, "hardware": {"cpu_percent": n % 100}}]}));
+        here.press("say", &format!("message {n}"));
+        let asked = here.node.asked.last().unwrap().1["messages"].clone();
+        let asked = asked.as_array().unwrap().clone();
+        // All of it but the newest message was there before.
+        let same = before
+            .iter()
+            .zip(&asked)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if same + 1 < before.len() {
+            moved += 1;
+        }
+        // She learns something now and then, too.
+        let mut learns = reply(&format!("answer {n}"));
+        if n % 5 == 0 {
+            learns["asks"] = json!(["remember"]);
+            learns["remember"] = json!([format!("Likes number {n}")]);
+        }
+        here.answer(learns);
+        before = asked;
+    }
+    assert!(moved < 80, "read everything again {moved} times");
+}
+
+#[test]
+fn she_does_not_count_reminders_that_are_not_there() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "which reminders do i have");
+    here.answer(reply(
+        "You still have one reminder set for tomorrow at 10:00.",
+    ));
+    assert!(
+        here.page().contains("You have no reminders right now."),
+        "{}",
+        here.page()
+    );
+    here.press("say", "which reminders do i have");
+    here.answer(reply("You don't have any at the moment."));
+    assert!(here.page().contains("You don't have any at the moment."));
 }

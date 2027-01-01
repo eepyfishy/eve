@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const VERSION: u32 = 1;
-const THREAD: u32 = 200;
+pub const THREAD: u32 = 200;
 const KEPT: u32 = 200;
 /// What she knows is the last thing to run out: as many as eef gives at once.
 const FACTS: u32 = 1000;
