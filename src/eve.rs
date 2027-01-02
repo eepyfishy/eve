@@ -1206,6 +1206,12 @@ impl Eve {
         if settings::reckons(mind::newest(memory)) && again != Again::Knows {
             mind::hint(&mut question, mind::SUM);
         }
+        if mind::english_again(memory) && again != Again::Knows {
+            mind::hint(
+                &mut question,
+                "this message is in English, so to_person is in English.",
+            );
+        }
         if let Some(is) = mind::for_another(memory) {
             mind::hint(&mut question, &is);
         }

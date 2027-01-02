@@ -1086,10 +1086,7 @@ fn swapped(memory: &Memory) -> Option<(String, String, String)> {
         letters
     };
     let asked = split(newest(memory));
-    let theirs = memory.thread.iter().rev();
-    let mut theirs = theirs.filter(|said| said.is.by == By::Person).skip(1);
-    theirs.find_map(|said| {
-        let text = said.is.text.trim();
+    told(memory).find_map(|text| {
         if text.contains('?') || text.chars().count() >= 300 {
             return None;
         }
@@ -1104,11 +1101,53 @@ fn swapped(memory: &Memory) -> Option<(String, String, String)> {
     })
 }
 
-/// What they wrote last that is no question, oldest first.
-fn lately(memory: &Memory) -> String {
+/// Whether they want something forgotten: "forget that code", and not "don't
+/// forget the milk" or "i forget things".
+fn wants_forgotten(text: &str) -> bool {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let not = [
+        "don't forget",
+        "dont forget",
+        "do not forget",
+        "never forget",
+        "i forget",
+        "not to forget",
+        "you forget",
+        "did you forget",
+        "they forget",
+        "we forget",
+        "always forget",
+        "nicht vergessen",
+        "vergiss nicht",
+        "no olvides",
+        "n'oublie pas",
+    ];
+    let says = [
+        "forget",
+        "vergiss",
+        "olvida",
+        "oublie",
+        "dimentica",
+        "esquece",
+        "zapomnij",
+        "забудь",
+        "ลืม",
+    ];
+    !not.iter().any(|no| low.contains(no)) && says.iter().any(|word| low.contains(word))
+}
+
+/// What they wrote before the newest message, the newest first, back to where
+/// they wanted something forgotten: that is not looked up again.
+fn told(memory: &Memory) -> impl Iterator<Item = &str> {
     let theirs = memory.thread.iter().rev();
     let theirs = theirs.filter(|said| said.is.by == By::Person).skip(1);
-    let told = theirs.map(|said| said.is.text.trim());
+    let theirs = theirs.map(|said| said.is.text.trim());
+    theirs.take_while(|text| !wants_forgotten(text))
+}
+
+/// What they wrote last that is no question, oldest first.
+fn lately(memory: &Memory) -> String {
+    let told = told(memory);
     let told =
         told.filter(|text| !asked(text) && !text.contains('?') && text.chars().count() < 300);
     let mut told = told.take(12).collect::<Vec<_>>();
@@ -1162,14 +1201,16 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         words.map(stem).collect::<Vec<_>>()
     };
     let asked = split(newest(memory));
+    // Not what waits for their yes to be forgotten.
+    let going = |text: &str| {
+        let mut wishes = memory.wishes.iter();
+        wishes
+            .any(|wish| matches!(&wish.is, Wish::ForgetFact { text: it, .. } if it.trim() == text))
+    };
     let kept = memory.facts.iter().map(|fact| fact.is.text.trim());
+    let kept = kept.filter(|text| !going(text));
     // Not everything becomes a fact, and what they wrote is still there.
-    let theirs = memory
-        .thread
-        .iter()
-        .rev()
-        .filter(|said| said.is.by == By::Person);
-    let wrote = theirs.skip(1).map(|said| said.is.text.trim());
+    let wrote = told(memory);
     let wrote = wrote.filter(|text| {
         !crate::mind::asked(text) && !text.contains('?') && text.chars().count() < 300
     });
@@ -3440,20 +3481,19 @@ fn tongue(memory: &Memory) -> String {
 const TONGUE: &str = "Write to_person in the same language as their newest message, and only in that one. \
     The language of everything else here, and of older messages, does not matter.";
 
-/// Beside the newest message: which language that is, where it can be told.
+/// The letters of their newest message, when those are not Latin ones.
 fn letters_of(memory: &Memory) -> String {
     letters(newest(memory))
         .map(|name| {
             format!(" Their newest message is written in {name} letters, so to_person is too.")
         })
-        .or_else(|| {
-            // Only after another language: small models stay in the one before.
-            let before = memory.thread.iter().rev().skip(1).take(6);
-            let other = before.map(|said| said.is.text.as_str()).any(foreign);
-            (other && english(newest(memory)))
-                .then(|| " Their newest message is in English, so to_person is too.".into())
-        })
         .unwrap_or_default()
+}
+
+/// They went back to English: small models stay in the language before.
+pub fn english_again(memory: &Memory) -> bool {
+    let before = memory.thread.iter().rev().skip(1).take(6);
+    english(newest(memory)) && before.map(|said| said.is.text.as_str()).any(foreign)
 }
 
 #[cfg(test)]
@@ -4885,7 +4925,7 @@ pub const TASTE: &str = "this is about your own taste. Name one or two that you 
 
 /// For a message whose answer may take a sum: the schema has a place for it.
 pub const SUM: &str = "sum: when your answer takes a sum, write it there first with every figure and unit from the \
-    talk, step by step, such as \"3 * 25 cents = 75 cents; 2.00 - 0.75 = 1.25\", and then say its result in \
+    talk, step by step, such as \"3 * 25 cents = 75 cents\", and then say its result in \
     figures in to_person. What they have now or have left begins with what they had or got first, less what they \
     spent. Otherwise leave sum empty.";
 

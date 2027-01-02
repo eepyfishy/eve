@@ -2535,3 +2535,32 @@ fn she_does_not_count_reminders_that_are_not_there() {
     here.answer(reply("You don't have any at the moment."));
     assert!(here.page().contains("You don't have any at the moment."));
 }
+
+#[test]
+fn what_they_want_forgotten_is_not_dug_up_again() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "my locker code is 4471");
+    let mut keeps = reply("Got it.");
+    keeps["asks"] = json!(["remember"]);
+    keeps["remember"] = json!(["Locker code is 4471"]);
+    here.answer(keeps);
+    here.press("say", "forget that code");
+    let mut lets_go = reply("Are you sure?");
+    lets_go["asks"] = json!(["forget"]);
+    lets_go["forget"] = json!(["F1"]);
+    here.answer(lets_go);
+    here.press("say", "whats my locker code");
+    let before = here.node.asked.len();
+    here.answer(reply("I don't have that information stored anymore."));
+    assert_eq!(here.node.asked.len(), before, "she looked it up again");
+    assert!(here.page().contains("stored anymore"));
+    // "Don't forget" is the opposite.
+    here.press("say", "dont forget my bike is at the station");
+    here.answer(reply("Noted."));
+    here.press("say", "where is my bike");
+    let before = here.node.asked.len();
+    here.answer(reply("I don't have any information about your bike."));
+    assert_eq!(here.node.asked.len(), before + 1);
+}
