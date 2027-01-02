@@ -2564,3 +2564,22 @@ fn what_they_want_forgotten_is_not_dug_up_again() {
     here.answer(reply("I don't have any information about your bike."));
     assert_eq!(here.node.asked.len(), before + 1);
 }
+
+#[test]
+fn a_short_question_is_not_only_asked_back() {
+    let shared = Rc::default();
+    let mut here = Place::new("desk", ALL, &shared);
+    here.press("call-me", "Mika");
+    here.press("say", "cat: Socks");
+    here.answer(reply("Cute."));
+    here.press("say", "cat name?");
+    let before = here.node.asked.len();
+    here.answer(reply("What are you thinking of naming the cat?"));
+    assert_eq!(here.node.asked.len(), before + 1, "she looks once more");
+    here.answer(reply("Socks."));
+    // Nothing they told her fits, so asking back is fine.
+    here.press("say", "pizza or pasta?");
+    let before = here.node.asked.len();
+    here.answer(reply("Which one did you have last?"));
+    assert_eq!(here.node.asked.len(), before);
+}

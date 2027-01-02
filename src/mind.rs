@@ -1190,7 +1190,11 @@ pub fn forgot(memory: &Memory, say: &str) -> Option<String> {
         "you'd have to tell",
         "you would have to tell",
     ];
-    if !none.iter().any(|no| say.contains(no)) {
+    // "cat name?" and she only asks back what they will call it.
+    let newest_one = newest(memory).trim();
+    let short = newest_one.ends_with('?') && newest_one.split_whitespace().count() <= 4;
+    let back = say.trim().ends_with('?') && !say.contains(['.', '!']);
+    if !none.iter().any(|no| say.contains(no)) && !(short && back) {
         return None;
     }
     let stem = |word: &str| word.chars().take(4).collect::<String>();
